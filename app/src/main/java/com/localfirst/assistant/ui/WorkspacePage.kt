@@ -42,7 +42,9 @@ internal fun WorkspacePage(state: ChatUiState, vm: ChatViewModel) {
     val sharedState by sharedActions.state.collectAsState()
     val initial = state.workspaceDestination
     var page by rememberSaveable(initial) { mutableStateOf(initial) }
-    var parent by rememberSaveable(initial) { mutableStateOf(initial) }
+    var trail by rememberSaveable(initial) { mutableStateOf("") }
+    val parent = trail.split(",").lastOrNull { it.isNotBlank() }?.let { runCatching { WorkspaceDestination.valueOf(it) }.getOrNull() } ?: initial
+    fun navigate(to: WorkspaceDestination) { trail = if (trail.isEmpty()) page.name else trail + "," + page.name; page = to }
     var projectId by rememberSaveable(state.workspaceProjectId) { mutableStateOf(state.workspaceProjectId) }
     var taskId by rememberSaveable { mutableStateOf<String?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -63,11 +65,11 @@ internal fun WorkspacePage(state: ChatUiState, vm: ChatViewModel) {
         page = when (page) {
             WorkspaceDestination.EDIT_PROJECT -> if (project != null) WorkspaceDestination.PROJECT else WorkspaceDestination.PROJECTS
             WorkspaceDestination.PROJECT -> WorkspaceDestination.PROJECTS
-            WorkspaceDestination.PROJECTS -> { if (initial == WorkspaceDestination.PROJECT || initial == WorkspaceDestination.PROJECTS) { vm.dismissWorkspace(); return }; parent }
+            WorkspaceDestination.PROJECTS -> { if (initial == WorkspaceDestination.PROJECT || initial == WorkspaceDestination.PROJECTS) { vm.dismissWorkspace(); return }; val back = parent; trail = trail.substringBeforeLast(",", ""); back }
             WorkspaceDestination.NEW_TASK, WorkspaceDestination.TASK -> WorkspaceDestination.TASKS
             WorkspaceDestination.NEW_MEMORY, WorkspaceDestination.IMPORT_CHATGPT, WorkspaceDestination.MEMORY_REVIEW, WorkspaceDestination.MEMORY_ARCHIVE, WorkspaceDestination.MEMORY_CONTEXT -> WorkspaceDestination.MEMORY
             WorkspaceDestination.MEMORY_SOURCE -> WorkspaceDestination.MEMORY_ARCHIVE
-            else -> { if (page == initial) { vm.dismissWorkspace(); return }; parent }
+            else -> { if (page == initial) { vm.dismissWorkspace(); return }; val back = parent; trail = trail.substringBeforeLast(",", ""); back }
         }
     }
     fun editProject(p: AssistantProject?) {
@@ -107,21 +109,21 @@ internal fun WorkspacePage(state: ChatUiState, vm: ChatViewModel) {
                     when (page) {
                         WorkspaceDestination.COMPUTER_ACCESS -> PcSettingsPage(state,vm)
                         WorkspaceDestination.APPEARANCE -> AppearancePage()
-                        WorkspaceDestination.BRIEF -> DailyBriefPage(state, vm) { parent = page; page = it }
+                        WorkspaceDestination.BRIEF -> DailyBriefPage(state, vm) { navigate(it) }
                         WorkspaceDestination.ACCOUNTS -> AccountsPage(state, vm)
                         WorkspaceDestination.ACTIVITY -> AgentActivity(state, vm)
                         WorkspaceDestination.IMAGES -> ImageJobs(state, vm)
                         WorkspaceDestination.VIDEOS -> com.localfirst.assistant.ui.workspace.VideosScreen(vm.features) { vm.openArtifact("assistant://artifact/$it") }
                         WorkspaceDestination.SETTINGS -> ScreenList {
                             item { SectionLabel("Personalization") }
-                            item { SettingsRow("Appearance", "Theme, accent, proactivity and motion") { parent = page; page = WorkspaceDestination.APPEARANCE } }
+                            item { SettingsRow("Appearance", "Theme, accent, proactivity and motion") { navigate(WorkspaceDestination.APPEARANCE) } }
                             item { SectionLabel("Your information") }
-                            item { SettingsRow("Dashboard", "Calendar, weather, follow-ups and notifications") { parent = page; page = WorkspaceDestination.BRIEF } }
-                            item { SettingsRow("Accounts", "Email and calendar sign-in") { parent = page; page = WorkspaceDestination.ACCOUNTS } }
-                            item { SettingsRow("Memory", "Manage what the assistant remembers") { parent = page; page = WorkspaceDestination.MEMORY } }
-                            item { SettingsRow("Data controls", "Sync, export and backups") { parent = page; page = WorkspaceDestination.DATA } }
+                            item { SettingsRow("Dashboard", "Calendar, weather, follow-ups and notifications") { navigate(WorkspaceDestination.BRIEF) } }
+                            item { SettingsRow("Accounts", "Email and calendar sign-in") { navigate(WorkspaceDestination.ACCOUNTS) } }
+                            item { SettingsRow("Memory", "Manage what the assistant remembers") { navigate(WorkspaceDestination.MEMORY) } }
+                            item { SettingsRow("Data controls", "Sync, export and backups") { navigate(WorkspaceDestination.DATA) } }
                             item { SectionLabel("Assistant and connections") }
-                            item { SettingsRow("Computer access", "Shell, desktop and permission rules") { parent = page; page = WorkspaceDestination.COMPUTER_ACCESS } }
+                            item { SettingsRow("Computer access", "Shell, desktop and permission rules") { navigate(WorkspaceDestination.COMPUTER_ACCESS) } }
                             item { SettingsRow("Voice and server", "Connection, model and voice settings", vm::openSettings) }
                             item { SettingsRow("Computer status", state.workspaceStatus?.takeIf { it.startsWith("Computer online") } ?: "Check connection and tools", vm::refreshWorkspace) }
                             item { SettingsRow("App updates", "Check for a new version", vm::checkUpdate) }

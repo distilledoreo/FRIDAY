@@ -176,7 +176,10 @@ fun SharedAssistantMessage(
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Interface replies render natively; others as text with FRIDAY's JSON components between.
         if (interactive && interfaceContent != null) interfaceContent()
-        else UiBlocks.segments(item.text).forEachIndexed { index, segment ->
+        else {
+        // Streaming re-parses the whole reply on each token; throttle it and parse once per shown text.
+        val shownText = if (item.streaming) rememberThrottled(item.text) else item.text
+        remember(shownText) { UiBlocks.segments(shownText) }.forEachIndexed { index, segment ->
             when (segment) {
                 is UiSegment.Text -> {
                     val pattern=ResponseLayout.choose(segment.markdown)
@@ -190,6 +193,7 @@ fun SharedAssistantMessage(
                 is UiSegment.Invalid -> ComponentFallback(segment.raw)
                 UiSegment.Pending -> ComponentPending()
             }
+        }
         }
         if (item.streaming) {
             PulsingDot(modifier = Modifier.padding(top = 6.dp))
@@ -310,7 +314,7 @@ private fun SourceRow(number: Int, source: SourceLink) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .clickable { runCatching { uriHandler.openUri(source.url) } }
+            .clickable { uriHandler.safeOpen(source.url) }
             .padding(vertical = 4.dp),
     ) {
         Box(
@@ -372,7 +376,7 @@ fun ThinkingIndicator(label: String? = null) {
 
 @Composable
 private fun PulsingDot(modifier: Modifier = Modifier, delayMillis: Int = 0) {
-    if(com.localfirst.assistant.ui.theme.LocalFridayPalette.current.reducedMotion) {
+    if(com.localfirst.assistant.ui.theme.LocalFridayPalette.current.reducedMotion || !com.localfirst.assistant.ui.rememberAppVisible()) {
         Box(modifier.size(6.dp).background(MaterialTheme.colorScheme.onSurfaceVariant,CircleShape));return
     }
     val transition = rememberInfiniteTransition(label = "dot")

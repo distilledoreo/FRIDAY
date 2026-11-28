@@ -1,11 +1,14 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package com.localfirst.assistant.ui.code
 
+import com.localfirst.assistant.ui.safeOpen
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -192,7 +195,7 @@ fun CodeCollaborationDialog(state: CodeState, code: CodeWorkspace, close: () -> 
                 if (details != null) TextButton(onClick = { code.repairCi(); close() }, enabled = !state.busy && state.view?.busy == false) { Text("Ask FRIDAY to address review and CI") }
             }
             items(details?.jobs.orEmpty()) { job ->
-                Text("${job.name}: ${job.state}", modifier = Modifier.clickable(enabled = job.url.startsWith("https://")) { uri.openUri(job.url) })
+                Text("${job.name}: ${job.state}", modifier = Modifier.clickable(enabled = job.url.startsWith("https://")) { uri.safeOpen(job.url) })
             }
             items(details?.threads.orEmpty(), key = { it.id }) { thread ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -243,32 +246,32 @@ fun CodeExtensionsDialog(state: CodeState, code: CodeWorkspace, close: () -> Uni
                 OutlinedTextField(folder, { folder = it }, label = { Text("Folder on PC") }, modifier = Modifier.fillMaxWidth())
                 TextButton(onClick = { code.discoverExtensions(folder) }, enabled = !state.busy && folder.startsWith('/')) { Text("Scan without executing") }
             }
-            items(state.discoveredExtensions) { draft ->
+            itemsIndexed(state.discoveredExtensions, key = { index, draft -> "discovered-${draft.optString("name", index.toString())}-$index" }) { _, draft ->
                 TextButton(onClick = { code.useDiscoveredExtension(draft) }) { Text("Import preview: ${draft.optString("name")}") }
             }
-            items(rows(state.extensions?.optJSONArray("extensions")), key = { it.getString("id") }) { item ->
+            itemsIndexed(rows(state.extensions?.optJSONArray("extensions")), key = { index, item -> "extension-${item.optString("id")}-$index" }) { _, item ->
                 Column {
                     Text("${item.optString("name")} · ${item.optString("kind")} · v${item.optString("version")}", style = MaterialTheme.typography.labelLarge)
                     Text(if (item.optBoolean("enabled")) "Enabled revision" else "Disabled", style = MaterialTheme.typography.bodySmall)
                     Row {
-                        TextButton(onClick = { code.loadExtension(item.getString("id")) }, enabled = !state.busy) { Text("Review / edit") }
-                        if (item.optBoolean("enabled")) TextButton(onClick = { code.extensionAction(item.getString("id"), "disable") }, enabled = !state.busy) { Text("Disable") }
-                        TextButton(onClick = { code.extensionAction(item.getString("id"), "remove") }, enabled = !state.busy) { Text("Remove") }
+                        TextButton(onClick = { code.loadExtension(item.optString("id")) }, enabled = !state.busy) { Text("Review / edit") }
+                        if (item.optBoolean("enabled")) TextButton(onClick = { code.extensionAction(item.optString("id"), "disable") }, enabled = !state.busy) { Text("Disable") }
+                        TextButton(onClick = { code.extensionAction(item.optString("id"), "remove") }, enabled = !state.busy) { Text("Remove") }
                     }
                 }
             }
             item { HorizontalDivider(); Text("MCP connections", style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = { connection = JSONObject().put("entry", JSONObject().put("type", "remote").put("url", "https://")) }) { Text("Add connection") } }
-            items(rows(state.extensions?.optJSONArray("mcp")), key = { it.getString("name") }) { item ->
+            itemsIndexed(rows(state.extensions?.optJSONArray("mcp")), key = { index, item -> "mcp-${item.optString("name")}-$index" }) { _, item ->
                 Column {
-                    Text(item.getString("name") + if (item.optBoolean("confirmed")) " · ${item.optString("state", "not loaded")}" else " · Needs review", style = MaterialTheme.typography.labelLarge)
+                    Text(item.optString("name") + if (item.optBoolean("confirmed")) " · ${item.optString("state", "not loaded")}" else " · Needs review", style = MaterialTheme.typography.labelLarge)
                     TextButton(onClick = { connection = item }, enabled = !state.busy) { Text("Review / configure") }
                     if (item.optBoolean("confirmed")) Row(Modifier.horizontalScroll(rememberScrollState())) {
                         if (item.optJSONObject("entry")?.optString("type") == "remote" && item.optJSONObject("entry")?.opt("oauth") != false)
-                            TextButton(onClick = { authName = item.getString("name"); code.connectionAction(authName, "auth") }, enabled = !state.busy) { Text("Sign in") }
-                        TextButton(onClick = { code.connectionAction(item.getString("name"), "connect") }, enabled = !state.busy) { Text("Connect") }
-                        TextButton(onClick = { code.connectionAction(item.getString("name"), "logout") }, enabled = !state.busy) { Text("Sign out") }
-                        TextButton(onClick = { code.connectionAction(item.getString("name"), "disable") }, enabled = !state.busy) { Text("Disable / disconnect") }
+                            TextButton(onClick = { authName = item.optString("name"); code.connectionAction(authName, "auth") }, enabled = !state.busy) { Text("Sign in") }
+                        TextButton(onClick = { code.connectionAction(item.optString("name"), "connect") }, enabled = !state.busy) { Text("Connect") }
+                        TextButton(onClick = { code.connectionAction(item.optString("name"), "logout") }, enabled = !state.busy) { Text("Sign out") }
+                        TextButton(onClick = { code.connectionAction(item.optString("name"), "disable") }, enabled = !state.busy) { Text("Disable / disconnect") }
                     }
                 }
             }
@@ -280,7 +283,7 @@ fun CodeExtensionsDialog(state: CodeState, code: CodeWorkspace, close: () -> Uni
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Open this link in a browser on the PC running FRIDAY so a loopback OAuth callback can reach it. If the provider supplies a code, submit it below. Then close this panel and use Connect to refresh Code sessions. Authentication state is kept by OpenCode.")
                 SelectionContainer { Text(url, style = MaterialTheme.typography.bodySmall) }
-                TextButton(onClick = { uri.openUri(url) }) { Text("Open sign-in link") }
+                TextButton(onClick = { uri.safeOpen(url) }) { Text("Open sign-in link") }
                 OutlinedTextField(authCode, { authCode = it }, label = { Text("Authorization code, if supplied") })
                 ManagementError(state)
             }

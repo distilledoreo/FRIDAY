@@ -34,6 +34,9 @@ data class CodeState(
     val discoveredExtensions: List<JSONObject> = emptyList(), val oauthUrl: String? = null,
     val environmentRecipe: JSONObject? = null, val collaboration: CodeCollaboration? = null,
     val history: List<CodeItem> = emptyList(), val historyBefore: String? = null,
+    val options: CodeOptions = CodeOptions(),
+    val localModelId: String? = null,
+    val agyModelId: String? = null,
 ) {
     val project: CodeProject? get() = projects.firstOrNull { it.id == projectId } ?: projects.firstOrNull()
 }
@@ -159,15 +162,27 @@ class CodeWorkspace(
             try {
                 val projects = rows(JSONArray(request("/workspace/code/projects", "GET", null))).map(CodeProject::from)
                 val tasks = rows(JSONArray(request("/workspace/code/tasks", "GET", null))).map(CodeTask::from)
+                val options = runCatching { CodeOptions.from(JSONObject(request("/workspace/code/options", "GET", null))) }.getOrNull()
                 _state.update { s ->
                     val selected = s.projectId?.takeIf { id -> projects.any { it.id == id } } ?: projects.firstOrNull()?.id
-                    s.copy(projects = projects, tasks = tasks, projectId = selected, loaded = true, error = null)
+                    val nextOptions = options ?: s.options
+                    val nextLocal = s.localModelId?.takeIf { id -> nextOptions.localModels.any { it.id == id } }
+                        ?: nextOptions.activeLocal
+                        ?: nextOptions.localModels.firstOrNull()?.id
+                    val nextAgy = s.agyModelId?.takeIf { id -> nextOptions.findAgyLevel(id) != null }
+                        ?: nextOptions.agyDefaultModel
+                        ?: nextOptions.agyFamilies.firstOrNull()?.levels?.firstOrNull()?.id
+                    s.copy(projects = projects, tasks = tasks, projectId = selected, options = nextOptions,
+                        localModelId = nextLocal, agyModelId = nextAgy, loaded = true, error = null)
                 }
                 if (_state.value.branches.isEmpty()) _state.value.project?.let { loadBranches(it.id) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _state.update { it.copy(loaded = true, error = friendly(e, "Code projects couldn't be loaded. Check the computer connection.")) } }
         }
     }
+
+    fun selectLocalModel(id: String) { _state.update { it.copy(localModelId = id) } }
+    fun selectAgyModel(id: String) { _state.update { it.copy(agyModelId = id) } }
 
     fun selectProject(id: String) {
         remembered.project = id
@@ -227,11 +242,23 @@ class CodeWorkspace(
     }
 
     /** Starts a task in the selected project and opens it. */
-    fun startTask(prompt: String, modelChoice: String = "auto", mode: String = "code", onStarted: () -> Unit = {}) {
+    fun startTask(prompt: String, modelChoice: String = "auto", mode: String = "code", modelId: String? = null, onStarted: () -> Unit = {}) {
         val project = _state.value.project ?: return
         val text = prompt.trim().take(20000).ifEmpty { return }
-        act("Creating a branch and starting FRIDAY…") {
+        val chosenModelId = modelId ?: when (modelChoice) {
+            "local" -> _state.value.localModelId
+            "agy" -> _state.value.agyModelId
+            else -> null
+        }
+        val notice = when {
+            modelChoice == "local" && chosenModelId != null && _state.value.options.activeLocal != null && chosenModelId != _state.value.options.activeLocal ->
+                "Switching local model and starting FRIDAY…"
+            modelChoice == "agy" -> "Creating a branch and starting Antigravity…"
+            else -> "Creating a branch and starting FRIDAY…"
+        }
+        act(notice) {
             val body = JSONObject().put("project", project.id).put("prompt", text).put("model_choice", modelChoice).put("mode", mode)
+            if (!chosenModelId.isNullOrBlank()) body.put("model_id", chosenModelId)
             _state.value.base?.let { body.put("base", it) }
             val task = CodeTask.from(JSONObject(request("/workspace/code/tasks", "POST", body)))
             _state.update { s -> s.copy(tasks = listOf(task) + s.tasks.filter { it.id != task.id }) }
@@ -301,7 +328,9 @@ class CodeWorkspace(
     fun stack(prompt: String) {
         val task = _state.value.view?.task ?: return
         act("Creating stacked task…") {
-            val child = CodeTask.from(JSONObject(request("/workspace/code/tasks", "POST", JSONObject().put("project", task.project).put("parent", task.id).put("prompt", prompt).put("model_choice", task.modelChoice).put("mode", task.mode))))
+            val body = JSONObject().put("project", task.project).put("parent", task.id).put("prompt", prompt).put("model_choice", task.modelChoice).put("mode", task.mode)
+            task.modelId?.let { body.put("model_id", it) }
+            val child = CodeTask.from(JSONObject(request("/workspace/code/tasks", "POST", body)))
             _state.update { it.copy(tasks = listOf(child) + it.tasks) }; openTask(child.id)
         }
     }
@@ -341,10 +370,15 @@ class CodeWorkspace(
         if (_state.value.busy) return
         scope.launch {
             _state.update { it.copy(busy = true, working = working, error = null) }
+            var failed = false
             try { block() }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { _state.update { it.copy(error = friendly(e, "That didn't work. Check the task's current state and try again.")) } }
-            finally { _state.update { it.copy(busy = false, working = null) }; after() }
+            catch (e: Exception) { failed = true; _state.update { it.copy(error = friendly(e, "That didn't work. Check the task's current state and try again.")) } }
+            finally {
+                _state.update { it.copy(busy = false, working = null) }
+                // A refresh clears the error banner, so after a failure it would hide why the action failed.
+                if (!failed) after()
+            }
         }
     }
 

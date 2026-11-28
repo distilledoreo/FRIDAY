@@ -6,6 +6,7 @@ data class CodeQueuedMessage(val id: Long, val prompt: String, val state: String
     companion object { fun from(j: JSONObject) = CodeQueuedMessage(j.getLong("id"), j.optString("prompt"), j.optString("state"), j.optString("error").takeUnless { it == "null" }.orEmpty()) }
 }
 data class CodeQueue(val paused: Boolean = false, val messages: List<CodeQueuedMessage> = emptyList()) {
+    val pending: Int get() = messages.count { it.state == "queued" || it.state == "dispatching" }
     companion object { fun from(j: JSONObject?) = if (j == null) CodeQueue() else CodeQueue(j.optBoolean("paused"), rows(j.optJSONArray("messages")).map(CodeQueuedMessage::from)) }
 }
 data class CodeConflicts(val merging: Boolean = false, val files: List<String> = emptyList()) {

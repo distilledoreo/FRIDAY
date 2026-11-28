@@ -66,7 +66,7 @@ fun ChatGptImportScreen(vm: WorkspaceActions, state: WorkspaceState, onChoose: (
 /** Proposed memories, each checked against the quote it came from before it is remembered. */
 @Composable
 fun MemoryReviewScreen(vm: WorkspaceActions, state: WorkspaceState) {
-    LaunchedEffect(Unit) { while (true) { vm.refreshMemoryReview(); delay(8000) } }
+    com.localfirst.assistant.ui.FridayVisibleEffect { while (true) { vm.refreshMemoryReview(); delay(8000) } }
     var editing by remember { mutableStateOf<JsonObject?>(null) }
     var text by remember { mutableStateOf("") }
     LazyColumn(Modifier.fillMaxSize().widthIn(max = 900.dp), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {

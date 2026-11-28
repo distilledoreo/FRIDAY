@@ -268,7 +268,9 @@ class AndroidBargeInListener(private val context: Context) : BargeInListener {
                 while (true) {
                     ensureActive()
                     val read = recorder.read(buffer, 0, frame)
-                    if (read <= 0) continue
+                    // A negative read means the mic was lost (call, revoked); retrying without a pause pins a CPU core.
+                    if (read < 0) { kotlinx.coroutines.delay(100); continue }
+                    if (read == 0) continue
                     var sum = 0.0
                     for (i in 0 until read) sum += buffer[i].toDouble() * buffer[i]
                     val rms = sqrt(sum / read)

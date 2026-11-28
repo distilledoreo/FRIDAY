@@ -83,6 +83,19 @@ import com.localfirst.assistant.genui.UiText
 import com.localfirst.assistant.ui.NativeResponseContent
 import com.localfirst.assistant.ui.theme.LocalFridayPalette
 
+/** Values of uncontrolled inputs, keyed by component key, so they survive scrolling and restarts. */
+class GenUiFieldStore(initial: Map<String, Any?> = emptyMap(), private val onChanged: (() -> Unit)? = null) {
+    // Compose state holds an immutable map, so the engine can snapshot it while the UI types.
+    private var values by mutableStateOf(initial)
+    fun contains(key: String) = values.containsKey(key)
+    fun get(key: String): Any? = values[key]
+    fun set(key: String, value: Any?) {
+        values = values + (key to value)
+        onChanged?.invoke()
+    }
+    fun snapshot(): Map<String, Any?> = values
+}
+
 /** What interface components need from the chat around them. */
 class GenUiContext(
     /** Runs a component callback in the runtime (slider moved, button tapped). */
@@ -97,6 +110,8 @@ class GenUiContext(
     val animate: Boolean,
     /** Saved state of AppBlock apps in this conversation. */
     val appBlocks: AppBlockStore? = null,
+    /** Values of uncontrolled inputs, so they survive scrolling and restarts. */
+    val fields: GenUiFieldStore? = null,
 )
 
 internal val LocalGenUi = staticCompositionLocalOf<GenUiContext> { error("Interface content outside GenUiContent") }
@@ -176,6 +191,7 @@ internal fun tone(name: String?): Pair<Color, Color> {
 internal fun Modifier.layout(e: UiElement, defaultPadding: Dp = 0.dp, defaultRadius: Dp = 14.dp): Modifier {
     val context = LocalGenUi.current
     var m = this
+    if (e.props.containsKey("margin")) m = m.padding(GenUiTokens.spacing(e.props["margin"]))
     when (val width = e.props["width"]) {
         "full", "100%" -> m = m.fillMaxWidth()
         is String -> if (width.endsWith("%")) width.removeSuffix("%").toFloatOrNull()?.let { m = m.fillMaxWidth((it / 100f).coerceIn(.05f, 1f)) } else GenUiTokens.length(width)?.let { m = m.width(it) }

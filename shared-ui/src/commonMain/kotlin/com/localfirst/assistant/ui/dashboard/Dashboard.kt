@@ -1,6 +1,8 @@
 @file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 package com.localfirst.assistant.ui.dashboard
 
+import com.localfirst.assistant.ui.safeOpen
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -153,7 +155,7 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
                             val title = event.text("title").ifBlank { event.text("summary").ifBlank { "Untitled event" } }
                             val link = event.text("htmlLink").takeIf { it.startsWith("https://") }
                             EventRow(BriefTimes.eventTime(event, zone), title, BriefTimes.eventDetail(event), eventColor(index, accent), openEvent == key, { openEvent = if (openEvent == key) null else key }) {
-                                EventActions(event.text("location").takeIf(String::isNotBlank), link?.let { l -> { uri.openUri(l) } }) { talk("Help me prepare for “$title” today.") }
+                                EventActions(event.text("location").takeIf(String::isNotBlank), link?.let { l -> { uri.safeOpen(l) } }) { talk("Help me prepare for “$title” today.") }
                             }
                         }
                         if (events.size > 4) ShowAll(allEvents, events.size) { allEvents = !allEvents }

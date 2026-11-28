@@ -109,21 +109,21 @@ fun FridayBrand(progress:Float,onClick:()->Unit,modifier:Modifier=Modifier,foreg
  * motion is reduced.
  */
 @Composable
-fun FridayAmbient(voicePhase:VoicePhase?,level:Float,thinking:Boolean,modifier:Modifier=Modifier,fixedTime:Float?=null) {
+fun FridayAmbient(voicePhase:VoicePhase?,level:Float,thinking:Boolean,modifier:Modifier=Modifier,fixedTime:Float?=null,frozen:Boolean=false) {
     val palette=LocalFridayPalette.current
     val visible=rememberAppVisible()
     val active=voicePhase!=null&&voicePhase!=VoicePhase.PAUSED||thinking
     // Animation time in seconds, advanced every frame; faster while listening or thinking. An infinite-animation
     // frame clock, so test harnesses (which pause infinite animations) can still reach idle.
     var clock by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(visible,palette.reducedMotion,active,fixedTime) {
-        if(fixedTime==null&&visible&&!palette.reducedMotion) {
+    LaunchedEffect(visible,palette.reducedMotion,active,fixedTime,frozen) {
+        if(fixedTime==null&&visible&&!palette.reducedMotion&&!frozen) {
             val speed=if(active)1.8f else 1f
             var last=withInfiniteAnimationFrameNanos { it }
             while(isActive) withInfiniteAnimationFrameNanos { now -> clock=(clock+(now-last)/1e9f*speed)%3600f;last=now }
         }
     }
-    val time=fixedTime?:clock
+    fun time()=fixedTime?:clock
     val intensity by animateFloatAsState(
         when {
             voicePhase==VoicePhase.LISTENING -> .85f+.35f*level.coerceIn(0f,1f)
@@ -151,7 +151,7 @@ fun FridayAmbient(voicePhase:VoicePhase?,level:Float,thinking:Boolean,modifier:M
                 if(!refined)listOf(accent.copy(alpha=a0),accent.copy(alpha=aHalf),Color.Transparent)
                 else { val power=kotlin.math.ln(aHalf/a0)/kotlin.math.ln(.5f);List(24) { i -> accent.copy(alpha=a0*(1f-i/23f).pow(power)) } }
             val tau=2f*PI.toFloat()
-            fun wave(period:Float,offset:Float=0f)=sin(time*tau/period+offset)
+            fun wave(period:Float,offset:Float=0f)=sin(time()*tau/period+offset)
             // The ridge drifts and undulates on slow, unrelated rhythms so it never looks mechanical.
             val peak=Offset(w*(.47f+.03f*wave(11f)),h*(.36f+.01f*wave(7f)))
             val left=.022f*wave(6f);val right=.022f*wave(8.5f,1.3f);val ends=.012f*wave(9.5f,2.1f)
@@ -188,7 +188,7 @@ fun FridayAmbient(voicePhase:VoicePhase?,level:Float,thinking:Boolean,modifier:M
             // The brightest part of the line glides back and forth, and a small glint travels along it.
             val c=.42f+.1f*wave(9f,.7f)
             drawPath(main,Brush.horizontalGradient(0f to Color.Transparent,(c-.14f) to core.copy(alpha=0f),c to core.copy(alpha=.95f),(c+.08f) to core.copy(alpha=.7f),(c+.22f) to Color.Transparent,1f to Color.Transparent,startX=w*.1f,endX=w*.92f),style=Stroke(1.2.dp.toPx()*unit,cap=androidx.compose.ui.graphics.StrokeCap.Round))
-            val glide=(time/7f)%1f
+            val glide=(time()/7f)%1f
             val g=.12f+.76f*glide;val glow=sin(PI.toFloat()*glide)
             drawPath(main,Brush.horizontalGradient(0f to Color.Transparent,(g-.05f).coerceAtLeast(.001f) to Color.Transparent,g to core.copy(alpha=.9f*glow),(g+.05f).coerceAtMost(.999f) to Color.Transparent,1f to Color.Transparent,startX=w*.1f,endX=w*.92f),style=Stroke(2.6.dp.toPx()*unit,cap=androidx.compose.ui.graphics.StrokeCap.Round))
             // Specks: mostly above the ridge, a few twinkling with a soft halo.
@@ -196,10 +196,10 @@ fun FridayAmbient(voicePhase:VoicePhase?,level:Float,thinking:Boolean,modifier:M
                 fun hash(n:Float)=((sin(n)*43758.547f)%1f+1f)%1f
                 val seed=hash(index*12.9898f);val spread=hash(index*78.233f);val start=hash(index*39.425f)
                 // Each speck rises slowly from near the ridge, fading in and out, with a slight sideways sway.
-                val rise=(time/(9f+seed*9f)+start)%1f
-                val x=w*(.12f+.76f*spread)+sin(time*.5f+index)*4.dp.toPx()*unit
+                val rise=(time()/(9f+seed*9f)+start)%1f
+                val x=w*(.12f+.76f*spread)+sin(time()*.5f+index)*4.dp.toPx()*unit
                 val y=peak.y+h*.05f-h*(.04f+.22f*rise)-h*.03f*seed
-                val twinkle=(.55f+.45f*sin(time*2.4f+index*1.7f))*sin(PI.toFloat()*rise)
+                val twinkle=(.55f+.45f*sin(time()*2.4f+index*1.7f))*sin(PI.toFloat()*rise)
                 val radius=(.7f+1.5f*seed).dp.toPx()*unit
                 val a=(if(dark).55f else .45f)*twinkle*intensity.coerceAtMost(1f)*(if(index%3==0)1f else .6f)
                 drawCircle(Brush.radialGradient(listOf(accent.copy(alpha=a*.35f),Color.Transparent),Offset(x,y),radius*5f),radius*5f,Offset(x,y))

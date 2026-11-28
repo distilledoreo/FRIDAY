@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -56,7 +57,7 @@ internal fun PcHomePanel(state: ChatUiState, vm: ChatViewModel) {
             else TextButton(onClick={vm.refreshPc(null)}) { Text("Refresh PC tasks") }
             if(status?.optBoolean("enabled")==true&&status.optBoolean("computer_use"))TextButton(onClick=vm::capturePcScreen,enabled=!state.pcBusy) { Text("View PC screen") }
             state.pcSessions.take(8).forEach { task ->
-                Row(Modifier.fillMaxWidth().clickable { vm.openPcTask(task.getString("id")) }.heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { vm.openPcTask(task.optString("id")) }.heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                         Text(task.optString("title").ifBlank { "PC task" },style=MaterialTheme.typography.bodyLarge)
                         Text(pcState(task.optString("state")),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -78,7 +79,7 @@ internal fun PcHomePanel(state: ChatUiState, vm: ChatViewModel) {
                             Text(schedule.optString("title").ifBlank { schedule.optString("prompt").take(80).ifBlank { "Scheduled PC task" } },style=MaterialTheme.typography.bodyLarge,maxLines=1)
                             Text("$due · ${schedule.optInt("remaining")} left",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        TextButton(onClick={ vm.cancelPcSchedule(schedule.getString("id")) },enabled=!state.pcBusy) { Text("Cancel") }
+                        TextButton(onClick={ vm.cancelPcSchedule(schedule.optString("id")) },enabled=!state.pcBusy) { Text("Cancel") }
                     }
                 }
                 Text("New schedules start in chat: ask FRIDAY to run something on the PC later or on repeat.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -118,10 +119,11 @@ internal fun PcSettingsPage(state: ChatUiState, vm: ChatViewModel) {
         status?.let { Text(if(it.optBoolean("sudo_ready"))"Sudo is available through the PC’s existing setup." else "Sudo currently needs the PC’s own authorization/setup. FRIDAY will not request or store your password.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
         Text("Wake on LAN",style=MaterialTheme.typography.titleSmall)
         var mac by remember(state.settings.pcMac) { mutableStateOf(state.settings.pcMac) }
-        OutlinedTextField(mac,{mac=it.take(32)},label={Text("PC MAC address")},supportingText={Text("Six hex pairs, like AA:BB:CC:DD:EE:FF. Only works on the same Wi-Fi as the PC.")},modifier=Modifier.fillMaxWidth(),enabled=editable,singleLine=true)
+        OutlinedTextField(mac,{mac=it.take(32)},label={Text("PC MAC address")},supportingText={Text("Six hex pairs, like AA:BB:CC:DD:EE:FF. Only works on the same Wi-Fi as the PC.")},modifier=Modifier.fillMaxWidth(),enabled=!state.pcBusy,singleLine=true)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick={ vm.saveWakeMac(mac) },enabled=editable) { Text("Save MAC") }
-            TextButton(onClick=vm::wakePc,enabled=editable&&!state.pcBusy&&state.settings.pcMac.isNotBlank()) { Text("Wake PC") }
+            // Waking is for when the PC is off, so it must not depend on the PC's status having loaded.
+            TextButton(onClick={ vm.saveWakeMac(mac) },enabled=!state.pcBusy) { Text("Save MAC") }
+            TextButton(onClick=vm::wakePc,enabled=!state.pcBusy&&state.settings.pcMac.isNotBlank()) { Text("Wake PC") }
         }
         Text("Saving changed access settings stops active PC tasks. Existing task history is retained.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Button(onClick={
@@ -190,14 +192,14 @@ internal fun PcTaskContent(task:JSONObject?,busy:Boolean,error:String?,onBack:()
         }
         items(permissions,key={"permission-${it.optString("id")}"}) { request -> PcPermissionCard(request,!busy,onPermission) }
         items(questions,key={"question-${it.optString("id")}"}) { question -> PcQuestionCard(question,!busy,onQuestion) }
-        items(pcRows(task,"items"),key={it.getString("id")}) { item ->
+        itemsIndexed(pcRows(task,"items"),key={index,item -> "pc-item-${item.optString("id")}-$index"}) { _, item ->
             FridayCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     if(item.optString("kind")=="tool") {
                         Text(item.optString("title"),style=MaterialTheme.typography.titleSmall)
                         Text(item.optString("status"),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         item.optString("output").takeIf(String::isNotBlank)?.let { SelectionContainer { Text(it,style=MaterialTheme.typography.bodySmall) } }
-                    } else SelectionContainer { Text(item.optString("text"),style=MaterialTheme.typography.bodyMedium,color=if(item.optString("kind")=="error")MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
+                    } else SelectionContainer { Text(if(item.isNull("text")) "" else item.optString("text"),style=MaterialTheme.typography.bodyMedium,color=if(item.optString("kind")=="error")MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
                 }
             }
         }

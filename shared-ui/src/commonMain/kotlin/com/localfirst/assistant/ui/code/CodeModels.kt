@@ -29,6 +29,77 @@ data class CodeStats(val files: Int = 0, val additions: Int = 0, val deletions: 
     }
 }
 
+/** One local model available to Coding Space via the model switcher. */
+data class CodeLocalModel(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val active: Boolean = false,
+    val switching: Boolean = false,
+) {
+    companion object {
+        fun from(j: JSONObject) = CodeLocalModel(
+            id = j.getString("id"),
+            label = j.optString("label", j.getString("id")),
+            shortLabel = j.optString("short_label", j.optString("label", j.getString("id"))),
+            active = j.optBoolean("active"),
+            switching = j.optBoolean("switching"),
+        )
+    }
+}
+
+/** One Antigravity CLI model entry (a specific thinking/effort level within a model family). */
+data class CodeAgyLevel(val level: String, val id: String, val label: String) {
+    companion object {
+        fun from(j: JSONObject) = CodeAgyLevel(
+            level = j.optString("level", "Default"),
+            id = j.getString("id"),
+            label = j.optString("label", j.getString("id")),
+        )
+    }
+}
+
+/** A model family from `agy models` grouped with its available thinking levels. */
+data class CodeAgyFamily(val name: String, val levels: List<CodeAgyLevel>) {
+    companion object {
+        fun from(j: JSONObject) = CodeAgyFamily(
+            name = j.optString("name"),
+            levels = rows(j.optJSONArray("levels")).map(CodeAgyLevel::from),
+        )
+    }
+}
+
+/** Model choices exposed by /workspace/code/options. */
+data class CodeOptions(
+    val localModels: List<CodeLocalModel> = emptyList(),
+    val activeLocal: String? = null,
+    val switchingLocal: String? = null,
+    val agyAvailable: Boolean = false,
+    val agyDefaultModel: String? = null,
+    val agyFamilies: List<CodeAgyFamily> = emptyList(),
+) {
+    fun findAgyFamily(modelId: String?): CodeAgyFamily? =
+        agyFamilies.firstOrNull { fam -> fam.levels.any { it.id == modelId } } ?: agyFamilies.firstOrNull()
+
+    fun findAgyLevel(modelId: String?): CodeAgyLevel? =
+        agyFamilies.asSequence().flatMap { it.levels.asSequence() }.firstOrNull { it.id == modelId }
+
+    companion object {
+        fun from(j: JSONObject): CodeOptions {
+            val local = j.optJSONObject("local")
+            val agy = j.optJSONObject("agy")
+            return CodeOptions(
+                localModels = rows(local?.optJSONArray("models")).map(CodeLocalModel::from),
+                activeLocal = local?.optString("active")?.takeIf { it.isNotBlank() && it != "null" },
+                switchingLocal = local?.optString("switching_to")?.takeIf { it.isNotBlank() && it != "null" },
+                agyAvailable = agy?.optBoolean("available") == true,
+                agyDefaultModel = agy?.optString("default_model")?.takeIf { it.isNotBlank() && it != "null" },
+                agyFamilies = rows(agy?.optJSONArray("families")).map(CodeAgyFamily::from),
+            )
+        }
+    }
+}
+
 /** One coding task: a branch in its own worktree, worked on by FRIDAY's coding agent. */
 data class CodeTask(
     val id: String, val project: String, val repo: String, val title: String, val branch: String, val base: String,
@@ -39,12 +110,14 @@ data class CodeTask(
     val mode: String = "code",
     val parent: String? = null, val relation: String = "",
     val queued: Int = 0, val queuePaused: Boolean = false,
+    val modelId: String? = null,
 ) {
     companion object {
         fun from(j: JSONObject) = CodeTask(j.getString("id"), j.optString("project"), j.optString("repo"), j.optString("title"),
             j.optString("branch"), j.optString("base"), j.optString("state", "idle"), j.optString("pr_url").takeIf { it.isNotBlank() && it != "null" },
             j.optDouble("created", 0.0), CodeStats.from(j.optJSONObject("stats")), j.optString("model_choice", "auto"), j.optString("kind", "github"), j.optString("mode", "code"),
-            j.optString("parent").takeIf { it.isNotBlank() && it != "null" }, j.optString("relation"), j.optInt("queue_pending"), j.optBoolean("queue_paused"))
+            j.optString("parent").takeIf { it.isNotBlank() && it != "null" }, j.optString("relation"), j.optInt("queue_pending"), j.optBoolean("queue_paused"),
+            j.optString("model_id").takeIf { it.isNotBlank() && it != "null" })
     }
 }
 

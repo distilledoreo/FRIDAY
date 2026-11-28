@@ -63,7 +63,7 @@ fun PcChatCard(json: String, features: FeatureController, openFriday: (String?, 
     val waiting = status == "waiting" || permissions.isNotEmpty() || questions.isNotEmpty()
     val busy = (full?.get("busy") as? JsonPrimitive)?.booleanOrNull ?: (status == "busy")
     // Live while it works or waits on you; quiet once it has finished.
-    LaunchedEffect(id, busy || waiting) {
+    com.localfirst.assistant.ui.FridayVisibleEffect(id, busy || waiting) {
         do { features.refreshChatWork(listOf(id), emptyList())?.join(); kotlinx.coroutines.delay(3000) } while (busy || waiting)
     }
     com.localfirst.assistant.ui.FridayCard(Modifier.fillMaxWidth()) {
@@ -105,7 +105,7 @@ fun FridayTaskCard(json: String, features: FeatureController, openFriday: (Strin
     val proposal = task["proposal"] as? JsonObject ?: return
     val status = task.text("status")
     val sharesAccountData = ((proposal["data_scopes"] as? JsonArray)?.size ?: 0) > 0
-    LaunchedEffect(id, status in FRIDAY_WORKING) {
+    com.localfirst.assistant.ui.FridayVisibleEffect(id, status in FRIDAY_WORKING) {
         do { features.refreshChatWork(emptyList(), listOf(id))?.join(); kotlinx.coroutines.delay(5000) } while (status in FRIDAY_WORKING)
     }
     com.localfirst.assistant.ui.FridayCard(Modifier.fillMaxWidth()) {

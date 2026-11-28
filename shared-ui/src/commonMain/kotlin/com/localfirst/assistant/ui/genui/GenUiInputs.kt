@@ -77,8 +77,10 @@ private fun <T> rememberField(e: UiElement, initial: T, read: (Any?) -> T?): Pai
     val context = LocalGenUi.current
     val form = LocalGenForm.current
     val controlled = read(e.props["value"] ?: e.props["checked"])
-    var local by remember(e.key) { mutableStateOf(controlled ?: read(e.props["defaultValue"]) ?: initial) }
-    LaunchedEffect(controlled) { if (controlled != null) local = controlled }
+    val store = context.fields
+    val saved = if (store != null && store.contains(e.key)) read(store.get(e.key)) else null
+    var local by remember(e.key) { mutableStateOf(saved ?: controlled ?: read(e.props["defaultValue"]) ?: initial) }
+    LaunchedEffect(controlled) { if (controlled != null) { local = controlled; store?.set(e.key, controlled) } }
     val name = e.string("name")
     if (name != null && form != null) SideEffect {
         if (form.values[name] != local) form.values[name] = local
@@ -86,6 +88,7 @@ private fun <T> rememberField(e: UiElement, initial: T, read: (Any?) -> T?): Pai
     }
     return local to { value: T ->
         local = value
+        store?.set(e.key, value)
         if (name != null) form?.values?.set(name, value)
         e.callback("onChange")?.let { context.dispatch(it, listOf(value)) }
     }
@@ -179,30 +182,33 @@ internal fun registerInputs() {
         val min = e.number("min") ?: Double.NEGATIVE_INFINITY
         val max = e.number("max") ?: Double.POSITIVE_INFINITY
         val step = e.number("step") ?: 1.0
+        val enabled = e.bool("disabled") != true
         val (value, set) = rememberField(e, if (min.isFinite()) min else 0.0, ::asNumber)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(e.string("label") ?: "", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            OutlinedIconButton(onClick = { set((value - step).coerceIn(min, max)) }, enabled = value - step >= min, modifier = Modifier.size(40.dp)) { Text("−") }
+            OutlinedIconButton(onClick = { set((value - step).coerceIn(min, max)) }, enabled = enabled && value - step >= min, modifier = Modifier.size(40.dp)) { Text("−") }
             Text(formatValue(e, value), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 14.dp))
-            OutlinedIconButton(onClick = { set((value + step).coerceIn(min, max)) }, enabled = value + step <= max, modifier = Modifier.size(40.dp)) { Text("+") }
+            OutlinedIconButton(onClick = { set((value + step).coerceIn(min, max)) }, enabled = enabled && value + step <= max, modifier = Modifier.size(40.dp)) { Text("+") }
         }
     }
 
     GenUiRegistry.register("toggle") { e ->
         val (on, set) = rememberField(e, false, ::asBool)
-        Row(Modifier.fillMaxWidth().clickable(role = Role.Switch) { set(!on) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        val enabled = e.bool("disabled") != true
+        Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Switch) { set(!on) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(e.string("label") ?: "", style = MaterialTheme.typography.bodyLarge)
                 e.string("helper")?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
-            Switch(checked = on, onCheckedChange = { set(it) }, enabled = e.bool("disabled") != true)
+            Switch(checked = on, onCheckedChange = { set(it) }, enabled = enabled)
         }
     }
 
     GenUiRegistry.register("checkbox") { e ->
         val (on, set) = rememberField(e, false, ::asBool)
-        Row(Modifier.fillMaxWidth().clickable(role = Role.Checkbox) { set(!on) }, verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = on, onCheckedChange = { set(it) }, enabled = e.bool("disabled") != true)
+        val enabled = e.bool("disabled") != true
+        Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Checkbox) { set(!on) }, verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = on, onCheckedChange = { set(it) }, enabled = enabled)
             Text(e.string("label") ?: "", style = MaterialTheme.typography.bodyLarge)
         }
     }
@@ -210,12 +216,13 @@ internal fun registerInputs() {
     GenUiRegistry.register("radiogroup") { e ->
         val opts = options(e)
         val (value, set) = rememberField(e, opts.firstOrNull()?.second ?: "", ::asText)
+        val enabled = e.bool("disabled") != true
         Column(Modifier.fillMaxWidth()) {
             FieldLabel(e)
             if (e.string("direction") == "row") FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                opts.forEach { (label, v) -> Row(Modifier.clickable(role = Role.RadioButton) { set(v) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(value == v, { set(v) }); Text(label) } }
+                opts.forEach { (label, v) -> Row(Modifier.clickable(enabled = enabled, role = Role.RadioButton) { set(v) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(value == v, { set(v) }, enabled = enabled); Text(label) } }
             } else opts.forEach { (label, v) ->
-                Row(Modifier.fillMaxWidth().clickable(role = Role.RadioButton) { set(v) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(value == v, { set(v) }); Text(label, style = MaterialTheme.typography.bodyLarge) }
+                Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.RadioButton) { set(v) }, verticalAlignment = Alignment.CenterVertically) { RadioButton(value == v, { set(v) }, enabled = enabled); Text(label, style = MaterialTheme.typography.bodyLarge) }
             }
         }
     }
@@ -223,12 +230,14 @@ internal fun registerInputs() {
     GenUiRegistry.register("select") { e ->
         val opts = options(e)
         val (value, set) = rememberField(e, "", ::asText)
+        val enabled = e.bool("disabled") != true
         var expanded by remember(e.key) { mutableStateOf(false) }
-        ExposedDropdownMenuBox(expanded, { expanded = it }, Modifier.fillMaxWidth()) {
+        ExposedDropdownMenuBox(expanded, { if (enabled) expanded = it }, Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = opts.firstOrNull { it.second == value }?.first ?: value,
                 onValueChange = {},
                 readOnly = true,
+                enabled = enabled,
                 label = e.string("label")?.let { { Text(it) } },
                 placeholder = e.string("placeholder")?.let { { Text(it) } },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
@@ -243,11 +252,12 @@ internal fun registerInputs() {
     GenUiRegistry.register("segmented") { e ->
         val opts = options(e)
         val (value, set) = rememberField(e, opts.firstOrNull()?.second ?: "", ::asText)
+        val enabled = e.bool("disabled") != true
         Column(Modifier.fillMaxWidth()) {
             FieldLabel(e)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 opts.forEachIndexed { i, (label, v) ->
-                    SegmentedButton(selected = value == v, onClick = { set(v) }, shape = SegmentedButtonDefaults.itemShape(i, opts.size)) { Text(label, maxLines = 1) }
+                    SegmentedButton(selected = value == v, onClick = { set(v) }, enabled = enabled, shape = SegmentedButtonDefaults.itemShape(i, opts.size)) { Text(label, maxLines = 1) }
                 }
             }
         }
@@ -256,6 +266,7 @@ internal fun registerInputs() {
     GenUiRegistry.register("chips") { e ->
         val opts = options(e)
         val multiple = e.bool("multiple") == true
+        val enabled = e.bool("disabled") != true
         val (value, set) = rememberField<Any?>(e, if (multiple) emptyList<String>() else null) { v -> v }
         val selected: List<String> = when (value) { is List<*> -> value.mapNotNull(::asText); null -> emptyList(); else -> listOfNotNull(asText(value)) }
         Column(Modifier.fillMaxWidth()) {
@@ -265,7 +276,7 @@ internal fun registerInputs() {
                     val on = v in selected
                     FilterChip(selected = on, onClick = {
                         if (multiple) set(if (on) selected - v else selected + v) else set(if (on) null else v)
-                    }, label = { Text(label) })
+                    }, enabled = enabled, label = { Text(label) })
                 }
             }
         }
@@ -304,8 +315,9 @@ internal fun registerInputs() {
 
     GenUiRegistry.register("date") { e ->
         val (value, set) = rememberField(e, "", ::asText)
+        val enabled = e.bool("disabled") != true
         var open by remember(e.key) { mutableStateOf(false) }
-        OutlinedButton(onClick = { open = true }, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { open = true }, enabled = enabled, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
             Text(listOfNotNull(e.string("label"), value.ifEmpty { e.string("placeholder") ?: "Pick a date" }).joinToString(": "))
         }
         if (open) {
@@ -322,8 +334,9 @@ internal fun registerInputs() {
 
     GenUiRegistry.register("time") { e ->
         val (value, set) = rememberField(e, "", ::asText)
+        val enabled = e.bool("disabled") != true
         var open by remember(e.key) { mutableStateOf(false) }
-        OutlinedButton(onClick = { open = true }, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { open = true }, enabled = enabled, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
             Text(listOfNotNull(e.string("label"), value.ifEmpty { "Pick a time" }).joinToString(": "))
         }
         if (open) {
@@ -343,13 +356,13 @@ internal fun registerInputs() {
     GenUiRegistry.register("rating") { e ->
         val max = (e.number("max") ?: 5.0).toInt().coerceIn(1, 10)
         val (value, set) = rememberField(e, 0.0, ::asNumber)
-        val readOnly = e.bool("readOnly") == true
+        val enabled = e.bool("readOnly") != true && e.bool("disabled") != true
         Column {
             FieldLabel(e)
             Row {
                 for (i in 1..max) {
                     Text(if (i <= value) "★" else "☆", style = MaterialTheme.typography.headlineSmall, color = tokenColor("amber") ?: MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(end = 2.dp).let { if (readOnly) it else it.clickable { set(i.toDouble()) } })
+                        modifier = Modifier.padding(end = 2.dp).let { if (enabled) it.clickable { set(i.toDouble()) } else it })
                 }
             }
         }

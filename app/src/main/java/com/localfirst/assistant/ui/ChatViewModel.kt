@@ -166,6 +166,9 @@ data class ChatUiState(
     val settings: ServerSettings = ServerSettings(),
     val showSettings: Boolean = false,
     val settingsError: String? = null,
+    val localModels: List<com.localfirst.assistant.client.LocalModel> = emptyList(),
+    val activeLocalModel: String? = null,
+    val switchingModel: String? = null,
     /** A tool call waiting for the user to approve or deny it. */
     val pendingApproval: PendingApproval? = null,
     /** Files attached to the message being written. */
@@ -430,6 +433,7 @@ class ChatViewModel(
             _state.update { it.copy(imageSettings = client.imageSettings.load(client.serverIdentity)) }
             viewModelScope.launch { client.imageStatus.collect { status -> _state.update { it.copy(imageStatus = status) } } }
             refreshContextCapability(client)
+            refreshLocalModels(client)
         }
         if (app != null) viewModelScope.launch {
             voiceState.collect { it ?: run { VoiceForegroundService.stop(app); VoiceBubbleService.stop(app) } }
@@ -1221,6 +1225,80 @@ class ChatViewModel(
                 .getOrNull()?.optBoolean("context_managed", false) ?: false
             contextManaged = managed
             session.contextManaged = managed
+        }
+    }
+
+    private fun parseLocalModelStatus(obj: JSONObject) {
+        val arr = obj.optJSONArray("models") ?: return
+        val list = buildList {
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val id = row.optString("id").trim()
+                if (id.isNotEmpty()) {
+                    add(com.localfirst.assistant.client.LocalModel(
+                        id = id,
+                        label = row.optString("label").ifBlank { id },
+                        shortLabel = row.optString("short_label").ifBlank { row.optString("label").ifBlank { id } },
+                        active = row.optBoolean("active", false),
+                        switching = row.optBoolean("switching", false),
+                    ))
+                }
+            }
+        }
+        fun optNonNull(key: String): String? =
+            if (obj.isNull(key)) null else obj.optString(key).takeIf { it.isNotBlank() && it != "null" }
+        val active = optNonNull("active")
+        val switching = optNonNull("switching_to")
+        val err = optNonNull("error")
+        _state.update {
+            it.copy(
+                localModels = list,
+                activeLocalModel = active ?: it.activeLocalModel,
+                switchingModel = switching,
+                error = err ?: it.error,
+            )
+        }
+    }
+
+    private fun refreshLocalModels(client: WorkspaceClient) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val obj = runCatching { JSONObject(client.request("/workspace/models")) }.getOrNull() ?: return@launch
+            parseLocalModelStatus(obj)
+        }
+    }
+
+    private var modelSwitchJob: Job? = null
+    fun selectLocalModel(id: String) {
+        val client = workspace ?: return
+        modelSwitchJob?.cancel()
+        modelSwitchJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                _state.update { it.copy(switchingModel = id, error = null) }
+                val res = JSONObject(client.request("/workspace/models/select", "POST", JSONObject().put("model", id)))
+                parseLocalModelStatus(res)
+                while (_state.value.switchingModel != null) {
+                    delay(2000)
+                    val poll = JSONObject(client.request("/workspace/models"))
+                    parseLocalModelStatus(poll)
+                }
+                val active = _state.value.activeLocalModel ?: id
+                val current = settingsStore.load()
+                if (current.model != active) {
+                    val updated = current.copy(model = active)
+                    settingsStore.save(updated)
+                    withContext(Dispatchers.Main) {
+                        provider = providers(updated)
+                        session = newSession(_state.value.messages, _state.value.privacy)
+                        _state.update { it.copy(settings = updated) }
+                        onSettingsSaved(updated)
+                    }
+                }
+                refreshContextCapability(client)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(switchingModel = null, error = e.message ?: "Could not switch model") }
+            }
         }
     }
 

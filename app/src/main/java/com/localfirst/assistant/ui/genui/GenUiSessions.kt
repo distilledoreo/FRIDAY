@@ -10,6 +10,7 @@ import com.localfirst.assistant.json.JsonCodec
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -39,6 +40,9 @@ class GenUiSessions(private val stateDir: File?) {
 
     inner class Session internal constructor(val conversation: String, val index: Int, bindings: Map<String, Any?>) {
         private val runtime = UiRuntime(bindings = bindings, savedState = savedState(conversation, index))
+        private var fieldSave: Job? = null
+        /** Uncontrolled input values, kept with the reply so they survive scrolling and restarts. */
+        internal val fields = GenUiFieldStore(savedFields(conversation, index)) { scheduleFieldSave() }
         private val _result = MutableStateFlow<RenderResult?>(null)
         val result: StateFlow<RenderResult?> = _result
         private val updates = Channel<Pair<String, Boolean>>(Channel.CONFLATED)
@@ -59,7 +63,13 @@ class GenUiSessions(private val stateDir: File?) {
         /** The reply's latest text; recompiled on the engine thread, at most every 120 ms while streaming. */
         fun update(text: String, complete: Boolean) { updates.trySend(text to complete) }
 
-        internal fun close() { updates.close() }
+        internal fun close() { fieldSave?.cancel(); updates.close() }
+
+        // Typing has no onChange on an uncontrolled field, so debounce its save instead of writing per keystroke.
+        private fun scheduleFieldSave() {
+            fieldSave?.cancel()
+            fieldSave = scope.launch { delay(350); saveFields(this@Session) }
+        }
 
         fun dispatch(callback: UiCallback, args: List<Any?>, onActions: (List<UiAction>) -> Unit) {
             scope.launch {
@@ -127,8 +137,19 @@ class GenUiSessions(private val stateDir: File?) {
     private fun savedState(conversation: String, index: Int): Map<String, Any?> =
         if (index < 0) loadAll(conversation) else (loadAll(conversation)[index.toString()] as? Map<String, Any?>).orEmpty()
 
+    private fun savedFields(conversation: String, index: Int): Map<String, Any?> =
+        (loadAll(conversation)["fields:$index"] as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value }.orEmpty()
+
     private fun save(session: Session, state: Map<String, Any?>) {
-        synchronized(this) { loadAll(session.conversation)[session.index.toString()] = state }
+        synchronized(this) {
+            loadAll(session.conversation)[session.index.toString()] = state
+            loadAll(session.conversation)["fields:${session.index}"] = session.fields.snapshot()
+        }
+        write(session.conversation)
+    }
+
+    private fun saveFields(session: Session) {
+        synchronized(this) { loadAll(session.conversation)["fields:${session.index}"] = session.fields.snapshot() }
         write(session.conversation)
     }
 

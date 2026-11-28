@@ -18,3 +18,9 @@ fun FridayVisibleEffect(vararg keys: Any?, block: suspend kotlinx.coroutines.Cor
  val visible = rememberAppVisible()
  LaunchedEffect(visible, *keys) { if (visible) block() }
 }
+
+/** Opens a link without crashing when no app can handle it, and only for web, mail and phone links. */
+fun androidx.compose.ui.platform.UriHandler.safeOpen(url: String) {
+    val scheme = url.substringBefore(':', "").lowercase()
+    if (scheme in setOf("http", "https", "mailto", "tel")) runCatching { openUri(url) }
+}

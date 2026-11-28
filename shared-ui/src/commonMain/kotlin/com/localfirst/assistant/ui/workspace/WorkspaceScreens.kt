@@ -1,5 +1,7 @@
 package com.localfirst.assistant.ui.workspace
 
+import com.localfirst.assistant.ui.safeOpen
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -189,14 +191,16 @@ fun WorkspaceApp(vm: WorkspaceController, state: WorkspaceState,
         if (wide) Row(Modifier.fillMaxSize()) { sidebar(); content() }
         else ModalNavigationDrawer(drawerState = drawer, drawerContent = { sidebar() }) { content() }
         // The F is the menu button, and the open sidebar's wordmark; on a wide screen the sidebar is always open.
+        // Read the drawer offset inside DrawerBrandButton: reading it here would recompose the whole workspace per drag frame.
         val drawerPixels = with(LocalDensity.current) { 320.dp.toPx() }
-        val opened = when {
-            wide -> 1f
-            drawer.currentOffset.isNaN() -> if (drawer.isOpen) 1f else 0f
-            else -> (1f + drawer.currentOffset / drawerPixels).coerceIn(0f, 1f)
-        }
         code?.let { com.localfirst.assistant.ui.code.CodeScreen(it) }
-        FridayBrand(opened, { if (!wide) scope.launch { if (drawer.isOpen) drawer.close() else drawer.open() } }, Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 4.dp))
+        DrawerBrandButton(
+            drawer = drawer,
+            wide = wide,
+            drawerPixels = drawerPixels,
+            onClick = { if (!wide) scope.launch { if (drawer.isOpen) drawer.close() else drawer.open() } },
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 4.dp),
+        )
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
     }
     if (dashboardOpen && briefing != null) FridaySheet(onDismiss = { dashboardOpen = false }) { _, _, close ->
@@ -259,7 +263,7 @@ private fun ChatScreen(vm: WorkspaceController, state: WorkspaceState, code: com
     // rests a third of the way up until there is something to read.
     val conversation = transcript.isNotEmpty() || state.detachedReply != null || voice != null
     val homeOffset by animateDpAsState(if (conversation) 0.dp else maxHeight * .34f, tween(palette.transitionMillis), label = "composer position")
-    FridayAmbient(voice?.phase, voice?.level ?: 0f, working, Modifier.fillMaxSize().alpha(if (conversation) .14f else 1f))
+    FridayAmbient(voice?.phase, voice?.level ?: 0f, working, Modifier.fillMaxSize().alpha(if (conversation) .14f else 1f), frozen = conversation)
     Column(Modifier.align(Alignment.TopCenter).fillMaxHeight().widthIn(max = 820.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
         // A quiet label for where you are, with rename and delete kept on the chat's row in the sidebar.
         val project = state.knowledge.projects.firstOrNull { it.id == state.projectId }?.name
@@ -307,7 +311,7 @@ private fun ChatScreen(vm: WorkspaceController, state: WorkspaceState, code: com
             Text(status, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelSmall)
             if (state.groundingResearch != null && features != null) TextButton({ if (vm.proposeGroundedResearch(features)) openFriday(null, null) }, enabled = state.idle) { Text("Have FRIDAY research this deeper") }
             if (state.groundingSources.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).horizontalScroll(rememberScrollState())) {
-                state.groundingSources.take(5).forEach { source -> TextButton({ uri.openUri(source.url) }) { Text(source.title.take(35), maxLines = 1) } }
+                state.groundingSources.take(5).forEach { source -> TextButton({ uri.safeOpen(source.url) }) { Text(source.title.take(35), maxLines = 1) } }
             }
         }
         if (state.incognito) {
@@ -330,6 +334,10 @@ private fun ChatScreen(vm: WorkspaceController, state: WorkspaceState, code: com
                 onCancelEdit = vm::cancelEditing, onVoice = voiceControls?.toggle, voiceActive = voice != null, onDictate = onDictate, dictating = dictating,
                 thinking = state.preferences.thinking,
                 onThinking = { vm.preference("thinking", kotlinx.serialization.json.JsonPrimitive(it.name)) },
+                models = if (state.connection == null) state.localModels else emptyList(),
+                activeModel = state.activeLocalModel ?: state.model,
+                switchingModel = state.switchingModel,
+                onModelSelect = { vm.selectLocalModel(it) },
                 onAttach = { menu = true }.takeUnless { state.busy || state.editingIndex != null }, hasAttachments = state.attachments.isNotEmpty(),
                 attachmentContent = { AttachmentStrip(state.attachments, !state.busy && state.activeJob == null, vm::removeAttachment) }, sendEnabled = state.canSend,
                 editingHasAttachments = editingHasAttachments,
@@ -362,7 +370,26 @@ private fun ChatScreen(vm: WorkspaceController, state: WorkspaceState, code: com
 private fun SettingsScreen(vm: WorkspaceController, state: WorkspaceState, extras: @Composable ColumnScope.() -> Unit) {
     val prefs = state.preferences
     ScreenColumn("Settings") {
-        if (state.models.isNotEmpty()) {
+        if (state.localModels.isNotEmpty()) {
+            Text("Model", style = MaterialTheme.typography.titleMedium)
+            val switching = state.switchingModel
+            Text(when {
+                state.connection != null -> "Your custom connection below is active. Return to the computer default to use these models."
+                switching != null -> "Switching local model to $switching…"
+                else -> "Pick which local model runs on your computer. Switching reloads the GPU engine and takes a moment."
+            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+            state.localModels.forEach { m ->
+                val selected = (state.activeLocalModel ?: state.model) == m.id && state.connection == null
+                Row(Modifier.fillMaxWidth().clickable(enabled = state.connection == null && switching == null) { vm.selectLocalModel(m.id) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected, { vm.selectLocalModel(m.id) }, enabled = state.connection == null && switching == null)
+                    Column {
+                        Text(m.label, style = MaterialTheme.typography.bodyLarge)
+                        Text(m.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            HorizontalDivider()
+        } else if (state.models.isNotEmpty()) {
             Text("Model", style = MaterialTheme.typography.titleMedium)
             Text(if (state.connection != null) "Your custom connection below is active. Return to the computer default to use these models." else "This client's choice, like the phone's model setting. Chats and voice on this device use it; other clients keep their own.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             (listOf<String?>(null) + state.models).forEach { id ->
@@ -519,3 +546,14 @@ fun ProjectsScreen(vm: WorkspaceActions, state: WorkspaceState, initialEditingId
     var text by remember { mutableStateOf(initial) }; AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = { OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth(), maxLines = 8) }, confirmButton = { TextButton({ save(text) }, enabled = text.isNotBlank()) { Text("Save") } }, dismissButton = { TextButton(dismiss) { Text("Cancel") } })
 }
 @Composable private fun ConfirmDialog(title: String, body: String, dismiss: () -> Unit, confirm: () -> Unit) { AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = { Text(body) }, confirmButton = { TextButton(confirm) { Text("Delete") } }, dismissButton = { TextButton(dismiss) { Text("Cancel") } }) }
+
+
+/** Owns the drawer-offset state read so drag frames only recompose the wordmark. */
+@Composable
+private fun DrawerBrandButton(drawer: DrawerState, wide: Boolean, drawerPixels: Float, onClick: () -> Unit, modifier: Modifier) {
+    val opened = if (wide) 1f else when {
+        drawer.currentOffset.isNaN() -> if (drawer.isOpen) 1f else 0f
+        else -> (1f + drawer.currentOffset / drawerPixels).coerceIn(0f, 1f)
+    }
+    FridayBrand(opened, onClick, modifier)
+}

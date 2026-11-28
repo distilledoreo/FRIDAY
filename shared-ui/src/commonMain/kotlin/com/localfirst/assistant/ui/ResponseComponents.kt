@@ -1,5 +1,7 @@
 package com.localfirst.assistant.ui
 
+import com.localfirst.assistant.ui.safeOpen
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -86,7 +88,7 @@ private fun CompareCards(block: UiBlock.Compare) {
         Row(Modifier.horizontalScroll(rememberScrollState()).height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             block.items.forEach { option ->
                 val link = option.url
-                ComponentCard(Modifier.width(220.dp).fillMaxHeight().then(if (link != null) Modifier.clip(RoundedCornerShape(16.dp)).clickable { uri.openUri(link) } else Modifier)) {
+                ComponentCard(Modifier.width(220.dp).fillMaxHeight().then(if (link != null) Modifier.clip(RoundedCornerShape(16.dp)).clickable { uri.safeOpen(link) } else Modifier)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         option.badge?.let {
                             Text(it, Modifier.clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = .16f)).padding(horizontal = 8.dp, vertical = 3.dp),
@@ -245,7 +247,7 @@ private fun LinkCards(block: UiBlock.Links) {
     ComponentCard {
         CardTitle(block.title)
         block.items.forEach { link ->
-            Row(Modifier.fillMaxWidth().clickable { uri.openUri(link.url) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clickable { uri.safeOpen(link.url) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(link.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(link.note ?: link.url.removePrefix("https://").substringBefore('/'), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -261,7 +263,7 @@ private fun LinkCards(block: UiBlock.Links) {
 @Composable
 private fun CalculatorCard(block: UiBlock.Calculator, key: String, onChoose: ((String) -> Unit)?) {
     val accent = LocalFridayPalette.current.accent
-    var values by rememberSaveable(key) { mutableStateOf(block.vars.map { it.default }) }
+    var values by rememberSaveable(key, block.vars.size) { mutableStateOf(block.vars.map { it.default }) }
     val inputs = remember(values) { block.vars.mapIndexed { i, v -> v.name to values[i] }.toMap() }
     val result = remember(block.formula, inputs) { UiBlocks.FormulaEval.check(block.formula, inputs) }
     ComponentCard {
@@ -347,7 +349,7 @@ private fun ChartCard(block: UiBlock.Chart) {
                         block.series.forEachIndexed { si, s ->
                             val width = barGroup / count * 0.7f
                             val left = (barGroup * i + barGroup / count * si + barGroup / count * 0.15f).toFloat()
-                            val top = y(s.values[i])
+                            val top = y(s.values.getOrNull(i) ?: return@forEachIndexed)
                             drawRect(
                                 color = colors[si % colors.size],
                                 topLeft = androidx.compose.ui.geometry.Offset(left, minOf(top, base)),
@@ -369,8 +371,8 @@ private fun ChartCard(block: UiBlock.Chart) {
 /** Short inputs the user fills in and sends back as one reply. */
 @Composable
 private fun FormCard(block: UiBlock.Form, key: String, onChoose: ((String) -> Unit)?) {
-    var texts by rememberSaveable(key) { mutableStateOf(List(block.fields.size) { "" }) }
-    var picked by rememberSaveable(key + "-choice") { mutableStateOf(List(block.fields.size) { -1 }) }
+    var texts by rememberSaveable(key, block.fields.size) { mutableStateOf(List(block.fields.size) { "" }) }
+    var picked by rememberSaveable(key + "-choice", block.fields.size) { mutableStateOf(List(block.fields.size) { -1 }) }
     val accent = LocalFridayPalette.current.accent
     fun answer(i: Int): String? {
         val field = block.fields[i]

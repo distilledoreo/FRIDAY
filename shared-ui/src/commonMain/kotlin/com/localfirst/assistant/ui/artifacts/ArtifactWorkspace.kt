@@ -19,6 +19,7 @@ import com.localfirst.assistant.ui.NativeResponseContent
 import com.localfirst.assistant.ui.genui.*
 import com.localfirst.assistant.ui.workspace.ServiceImage
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.launch
 
 @Composable
 expect fun RichDocumentEditor(content: JsonObject, session: String, onEvent: (String) -> Unit, close: () -> Unit)
@@ -62,6 +63,8 @@ private fun ArtifactWorkspace(vm: ArtifactController, download: (String) -> Unit
     var instruction by remember { mutableStateOf("") }
     var comment by remember { mutableStateOf("") }
     var discard by remember { mutableStateOf(false) }
+    var reloadRequested by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var purging by remember { mutableStateOf(false) }
     var purgeTitle by remember { mutableStateOf("") }
     var reset by remember { mutableStateOf(false) }
@@ -74,7 +77,7 @@ private fun ArtifactWorkspace(vm: ArtifactController, download: (String) -> Unit
             Column(Modifier.fillMaxSize().padding(16.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (s.selected == null) "Artifacts" else s.title, style = MaterialTheme.typography.titleLarge)
-                    TextButton({ if (s.dirty || s.appDirty || s.busy) discard = true else if (s.selected != null) vm.back() else close() }) { Text(if (s.selected == null) "Close" else "All artifacts") }
+                    TextButton({ if (s.dirty || s.appDirty || s.busy) { reloadRequested = false; discard = true } else if (s.selected != null) vm.back() else close() }) { Text(if (s.selected == null) "Close" else "All artifacts") }
                     TextButton({ vm.backup(download) }, enabled = !s.busy && !s.dirty) { Text("Back up artifacts") }
                 }
                 if (s.busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); TextButton(vm::cancel) { Text("Stop waiting") } }
@@ -120,7 +123,7 @@ private fun ArtifactWorkspace(vm: ArtifactController, download: (String) -> Unit
                             TextButton({ vm.save() }, enabled = !s.busy && (s.dirty || s.appDirty)) { Text("Save") }
                             TextButton({ vm.saveCopy() }, enabled = !s.busy) { Text("Save copy") }
                             TextButton({ vm.template() }, enabled = !s.busy) { Text("Make template") }
-                            TextButton({ discard = true }, enabled = !s.busy) { Text("Reload") }
+                            TextButton({ reloadRequested = true; discard = true }, enabled = !s.busy) { Text("Reload") }
                             TextButton({ vm.trash(true) }, enabled = !s.busy) { Text("Move to trash") }
                         }
                         ScrollableTabRow(listOf("Edit", "Suggestions", "Comments", "History", "Export").indexOf(tab)) {
@@ -194,7 +197,7 @@ private fun ArtifactWorkspace(vm: ArtifactController, download: (String) -> Unit
             }
         }
     }
-    if (embedded) workspace() else Dialog(onDismissRequest = { if (s.dirty || s.appDirty || s.busy) discard = true else close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) { workspace() }
+    if (embedded) workspace() else Dialog(onDismissRequest = { if (s.dirty || s.appDirty || s.busy) { reloadRequested = false; discard = true } else close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) { workspace() }
     if (rich && s.content != null) RichDocumentEditor(s.content!!, s.editorKey, { message ->
         runCatching {
             val data = wireJson.parseToJsonElement(message).jsonObject
@@ -204,7 +207,18 @@ private fun ArtifactWorkspace(vm: ArtifactController, download: (String) -> Unit
         }
     }, { rich = false })
     if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Keep your draft?") }, text = { Text("Save before leaving. Reload discards this device’s unsaved changes and loads the latest saved revision.") },
-        confirmButton = { TextButton({ vm.save(); discard = false }, enabled = !s.busy) { Text("Save draft") } }, dismissButton = { Row { TextButton({ discard = false }) { Text("Keep editing") }; TextButton({ vm.reload(); discard = false }, enabled = !s.busy) { Text("Discard and reload") } } })
+        confirmButton = { TextButton({
+            scope.launch {
+                runCatching { vm.saveNow() }
+                val now = vm.state.value
+                if (!now.dirty && !now.appDirty) {
+                    discard = false
+                    if (reloadRequested) { reloadRequested = false; vm.reload() }
+                    else if (now.selected != null) vm.back() else close()
+                }
+            }
+        }, enabled = !s.busy) { Text("Save draft") } },
+        dismissButton = { Row { TextButton({ discard = false; reloadRequested = false }) { Text("Keep editing") }; TextButton({ vm.reload(); discard = false; reloadRequested = false }, enabled = !s.busy) { Text("Discard and reload") } } })
     if (purging) AlertDialog(onDismissRequest = { purging = false }, title = { Text("Delete this artifact permanently?") }, text = { Column { Text("This removes its source, revisions, comments and app data. Downloaded backups and Library files remain. Type the exact title to confirm: ${s.title}"); OutlinedTextField(purgeTitle, { purgeTitle = it }, label = { Text("Artifact title") }) } }, confirmButton = { TextButton({ vm.purge(purgeTitle); purging = false }, enabled = purgeTitle == s.title && !s.busy) { Text("Delete permanently") } }, dismissButton = { TextButton({ purging = false }) { Text("Cancel") } })
     if (reset) AlertDialog(onDismissRequest = { reset = false }, title = { Text("Reset this app’s data?") }, text = { Text("This resets the current inputs and state. Source and data history are retained; you can restore an earlier data revision.") }, confirmButton = { TextButton({ vm.resetAppData(); reset = false }) { Text("Reset data") } }, dismissButton = { TextButton({ reset = false }) { Text("Cancel") } })
 }
@@ -228,10 +242,11 @@ fun ArtifactPreview(vm: ArtifactController, preview: JsonObject) {
 @Composable
 private fun SlideEditor(content: JsonObject, change: (JsonObject) -> Unit) {
     var presenting by remember { mutableStateOf(false) }; var index by remember { mutableStateOf(0) }
-    val slides = content["slides"]!!.rows()
+    val slides = content["slides"]?.rows().orEmpty()
+    LaunchedEffect(slides.size) { index = index.coerceIn(0, slides.lastIndex.coerceAtLeast(0)) }
     fun update(rows: List<JsonObject> = slides, theme: String = content.string("theme")) = change(buildJsonObject { put("version",1); put("theme", theme); put("slides",JsonArray(rows)) })
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowRow { listOf("light","dark","warm").forEach { theme -> FilterChip(content.string("theme") == theme, { update(theme = theme) }, label = { Text(theme) }) }; TextButton({ presenting = true; index = 0 }) { Text("Present") }; TextButton({ update(slides + buildJsonObject { put("title","New slide"); put("body","") }) }) { Text("Add slide") } }
+        FlowRow { listOf("light","dark","warm").forEach { theme -> FilterChip(content.string("theme") == theme, { update(theme = theme) }, label = { Text(theme) }) }; TextButton({ presenting = true; index = 0 }, enabled = slides.isNotEmpty()) { Text("Present") }; TextButton({ update(slides + buildJsonObject { put("title","New slide"); put("body","") }) }) { Text("Add slide") } }
         slides.forEachIndexed { i, slide -> Card { Column(Modifier.padding(12.dp)) {
             Text("Slide ${i+1}")
             fun field(key: String, value: String) = update(slides.mapIndexed { j, old -> if(i != j) old else JsonObject(old + (key to JsonPrimitive(value))) })
@@ -245,7 +260,9 @@ private fun SlideEditor(content: JsonObject, change: (JsonObject) -> Unit) {
         Surface(Modifier.fillMaxSize(), color = if(dark) androidx.compose.ui.graphics.Color(0xff19191e) else if(content.string("theme")=="warm") androidx.compose.ui.graphics.Color(0xfffff4e6) else androidx.compose.ui.graphics.Color.White,
             contentColor = if(dark) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black) {
             Column(Modifier.fillMaxSize().padding(36.dp).verticalScroll(rememberScrollState())) {
-                Text(slides[index].string("title"),style=MaterialTheme.typography.headlineLarge); Spacer(Modifier.height(24.dp)); Text(slides[index].string("body"),style=MaterialTheme.typography.headlineSmall)
+                slides.getOrNull(index)?.let { slide ->
+                    Text(slide.string("title"),style=MaterialTheme.typography.headlineLarge); Spacer(Modifier.height(24.dp)); Text(slide.string("body"),style=MaterialTheme.typography.headlineSmall)
+                }
                 Row { TextButton({ index-- },enabled=index>0){Text("Previous")}; TextButton({index++},enabled=index<slides.lastIndex){Text("Next")}; TextButton({presenting=false}){Text("Close presentation")} }
             }
         }
@@ -254,9 +271,16 @@ private fun SlideEditor(content: JsonObject, change: (JsonObject) -> Unit) {
 
 @Composable
 private fun SheetEditor(content: JsonObject, calculation: JsonObject?, change: (JsonObject) -> Unit, calculate: () -> Unit, enabled: Boolean) {
-    val rows = content["cells"]!!.jsonArray.map { it.jsonArray.toList() }
-    var row by remember { mutableStateOf(0) }; var col by remember { mutableStateOf(0) }; var raw by remember(row,col,content) { mutableStateOf((rows[row][col] as? JsonPrimitive)?.contentOrNull.orEmpty()) }
-    var type by remember(row,col,content) { mutableStateOf(if((rows[row][col] as? JsonPrimitive)?.isString != false) "Text / formula" else if((rows[row][col] as? JsonPrimitive)?.booleanOrNull != null) "Boolean" else "Number") }
+    val rows = content["cells"]?.jsonArray?.map { it.jsonArray.toList() }?.takeIf { grid -> grid.isNotEmpty() && grid.all { it.isNotEmpty() } }
+        ?: listOf(listOf<JsonElement>(JsonPrimitive("")))
+    var row by remember { mutableStateOf(0) }; var col by remember { mutableStateOf(0) }
+    LaunchedEffect(rows.size, rows[0].size, row) {
+        if (row > rows.lastIndex) row = rows.lastIndex
+        if (col > rows[row].lastIndex) col = rows[row].lastIndex
+    }
+    val current = rows.getOrNull(row)?.getOrNull(col) as? JsonPrimitive
+    var raw by remember(row,col,content) { mutableStateOf(current?.contentOrNull.orEmpty()) }
+    var type by remember(row,col,content) { mutableStateOf(if(current?.isString != false) "Text / formula" else if(current?.booleanOrNull != null) "Boolean" else "Number") }
     var error by remember { mutableStateOf<String?>(null) }
     var paste by remember { mutableStateOf("") }
     fun update(cells: List<List<JsonElement>>) = change(buildJsonObject { put("version",1);put("cells",JsonArray(cells.map(::JsonArray))) })
@@ -301,9 +325,10 @@ private fun AppEditor(vm: ArtifactController, s: ArtifactState, onReset: () -> U
             OutlinedTextField(content.string("source"),{vm.edit(JsonObject(content+("source" to JsonPrimitive(it))))},modifier=Modifier.fillMaxWidth(),minLines=12,label={Text("App source")})
         } else key(s.editorKey,content.string("source")) {
             val runtime = remember { UiRuntime(savedState = (s.appData["runtime"]?.kotlinValue() as? Map<String,Any?>).orEmpty()) }
+            val fieldStore = remember { com.localfirst.assistant.ui.genui.GenUiFieldStore((s.appData["fields"]?.kotlinValue() as? Map<String,Any?>).orEmpty()) }
             var rendered by remember { mutableStateOf(if(content.string("format")=="genui")runtime.load(UiCompiler.compile(content.string("source"),true)) else RenderResult(listOf(UiRaw("artifact-app",mapOf("title" to s.title,"app_block_id" to "artifact-app","id" to "artifact-app"),content.string("source"),true)),emptyList())) }
             val act: (UiAction)->Unit = { action->when(action){is UiAction.Copy->clipboard.setText(AnnotatedString(action.text));is UiAction.NewTurn->notice="App requested: ${action.text}";is UiAction.Toast->notice=action.text;else->notice="This app requested an external action. Use the chat to perform it explicitly."} }
-            val context=GenUiContext(dispatch={callback,args->rendered=runtime.dispatch(callback,args);vm.appState("runtime",jsonValue(runtime.snapshotState()).toString(),s.selected!!.string("id"));rendered.actions.forEach(act)},act=act,images=null,bindings=emptyMap(),animate=false,
+            val context=GenUiContext(dispatch={callback,args->rendered=runtime.dispatch(callback,args);vm.appState("runtime",jsonValue(runtime.snapshotState()).toString(),s.selected!!.string("id"));vm.appState("fields",jsonValue(fieldStore.snapshot()).toString(),s.selected!!.string("id"));rendered.actions.forEach(act)},act=act,images=null,bindings=emptyMap(),animate=false,fields=fieldStore,
                 appBlocks=object:AppBlockStore{override fun report(message:String){notice=message};override fun get(id:String)=vm.state.value.appData[id]?.toString();override fun set(id:String,json:String){runCatching{vm.appState(id,json,s.selected!!.string("id"))}.onFailure{notice=it.message}}})
             GenUiContent(rendered.nodes,context)
             rendered.diagnostics.forEach { Text(it.toString(),color=MaterialTheme.colorScheme.error) }

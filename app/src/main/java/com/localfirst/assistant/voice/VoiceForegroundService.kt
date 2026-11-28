@@ -26,7 +26,7 @@ class VoiceForegroundService : Service() {
             .setContentIntent(open).setOngoing(true).addAction(0, "Stop voice", stop).build()
         try { ServiceCompat.startForeground(this, 901, notification,
             if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) }
-        catch (e: SecurityException) {
+        catch (e: RuntimeException) {
             startupFailure.value = e
             onStopVoice = null
             stopSelf()

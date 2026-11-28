@@ -9,7 +9,7 @@ from .code import CodeProjects, routes as code_routes
 from .pc import PcAgent, routes as pc_routes
 
 
-def enable(app, auth, root, search, gate=None):
+def enable(app, auth, root, search, gate=None, switcher=None):
     root = Path(root)
     config = root / 'runtime.json'
     engine = None
@@ -40,7 +40,7 @@ def enable(app, auth, root, search, gate=None):
     pc = PcAgent(root)
     pc_routes(app, auth, pc)
     # GitHub repositories as coding projects, each task in its own worktree.
-    code_routes(app, auth, CodeProjects(root, pc))
+    code_routes(app, auth, CodeProjects(root, pc, switcher=switcher))
     from .local_proxy import install as install_local_proxy
-    install_local_proxy(app, pc, gate)
+    install_local_proxy(app, pc, gate, switcher=switcher)
     return install(app, auth, root, engine, unavailable_detail=detail,outgoing_enabled=outgoing_enabled,grounding_search=grounded_search)

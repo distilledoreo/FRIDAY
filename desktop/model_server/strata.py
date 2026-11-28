@@ -26,11 +26,14 @@ def _error(response):
         return f'HTTP {response.status_code}'
 
 
-def strata_payload(body):
+def strata_payload(body, active_model=None):
     if not isinstance(body, dict):
         return body
     result = dict(body)
-    result['model'] = 'qwen3.8-flash-next'
+    if active_model:
+        result['model'] = active_model
+    elif result.get('model') in (None, '', 'qwen3.8-27b'):
+        result['model'] = 'qwen3.8-flash-next'
     result.pop('id_slot', None)
     # cache_prompt false marks a private turn (incognito, a one-shot helper): the client sends x-memory-private, and
     # the gateway answers it natively without keeping anything. Strata's own no-checkpoint mode (strata_checkpoint
@@ -51,6 +54,7 @@ class StrataClient:
     def __init__(self, client):
         self.client = client
         self.reload_hook = None
+        self.active_model = None
 
     async def after_reload(self):
         if self.reload_hook is not None:
@@ -66,7 +70,7 @@ class StrataClient:
             # A private (incognito) request: the ORCHID gateway keeps nothing of it in its event store.
             if isinstance(kwargs['json'], dict) and kwargs['json'].get('cache_prompt') is False:
                 headers['x-memory-private'] = '1'
-            kwargs = dict(kwargs, json=strata_payload(kwargs['json']), headers=headers)
+            kwargs = dict(kwargs, json=strata_payload(kwargs['json'], active_model=self.active_model), headers=headers)
         return self.client.build_request(method, url, **kwargs)
 
     async def send(self, request, **kwargs):

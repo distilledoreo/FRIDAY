@@ -129,7 +129,6 @@ fun ChatScreen(viewModel: ChatViewModel) {
     val palette = LocalFridayPalette.current
     val drawerWidth = minOf(320.dp, LocalConfiguration.current.screenWidthDp.dp - 24.dp)
     val drawerPixels = with(LocalDensity.current) { drawerWidth.toPx() }
-    val drawerProgress = if(drawerState.currentOffset.isNaN()) { if(drawerState.isOpen)1f else 0f } else (1f+drawerState.currentOffset/drawerPixels).coerceIn(0f,1f)
     var dashboardOpen by remember { mutableStateOf(false) }
     LaunchedEffect(state.showWorkspace,state.showSettings) {
         if(state.showWorkspace||state.showSettings) { dashboardOpen=false;imageOptions=false }
@@ -383,7 +382,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
                             Text(status, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelSmall)
                             if (state.groundingResearchAvailable) TextButton(shape = MaterialTheme.shapes.small, onClick = viewModel::proposeGroundedResearch, enabled = !state.busy && !state.workspaceBusy) { Text("Have FRIDAY research this deeper") }
                             if (state.groundingSources.isNotEmpty()) androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).horizontalScroll(rememberScrollState())) {
-                                state.groundingSources.take(5).forEach { source -> TextButton(shape = MaterialTheme.shapes.small, onClick = { defaultUriHandler.openUri(source.url) }) { Text(source.title.take(35), maxLines = 1) } }
+                                state.groundingSources.take(5).forEach { source -> TextButton(shape = MaterialTheme.shapes.small, onClick = { defaultUriHandler.safeOpen(source.url) }) { Text(source.title.take(35), maxLines = 1) } }
                             }
                         }
                         if (state.privacy.incognito) {
@@ -406,6 +405,10 @@ fun ChatScreen(viewModel: ChatViewModel) {
                             onExitImageMode = { viewModel.setImageMode(false) },
                             thinking = appearance.thinking,
                             onThinking = { level -> saveAppearance(appearance.copy(thinking = level)) },
+                            models = state.localModels,
+                            activeModel = state.activeLocalModel,
+                            switchingModel = state.switchingModel,
+                            onModelSelect = viewModel::selectLocalModel,
                             onStop = viewModel::stop,
                             onCancelEdit = viewModel::cancelEditing,
                             onVoice = viewModel::toggleVoice,
@@ -462,7 +465,13 @@ fun ChatScreen(viewModel: ChatViewModel) {
                 }
             }
         }
-        FridayBrand(drawerProgress,{scope.launch { if(drawerState.targetValue==DrawerValue.Open) { if(palette.reducedMotion)drawerState.snapTo(DrawerValue.Closed)else drawerState.animateTo(DrawerValue.Closed,tween(220)) } else { if(palette.reducedMotion)drawerState.snapTo(DrawerValue.Open)else drawerState.animateTo(DrawerValue.Open,tween(220)) } }},Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=16.dp,top=4.dp),foreground=if(state.privacy.incognito)androidx.compose.ui.graphics.Color(0xFFF2F1EE)else MaterialTheme.colorScheme.onBackground)
+        DrawerBrandButton(
+            drawer = drawerState,
+            drawerPixels = drawerPixels,
+            onClick = { scope.launch { if(drawerState.targetValue==DrawerValue.Open) { if(palette.reducedMotion)drawerState.snapTo(DrawerValue.Closed)else drawerState.animateTo(DrawerValue.Closed,tween(220)) } else { if(palette.reducedMotion)drawerState.snapTo(DrawerValue.Open)else drawerState.animateTo(DrawerValue.Open,tween(220)) } } },
+            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=16.dp,top=4.dp),
+            foreground = if(state.privacy.incognito)androidx.compose.ui.graphics.Color(0xFFF2F1EE)else MaterialTheme.colorScheme.onBackground,
+        )
 
 
     }
@@ -501,4 +510,12 @@ fun ChatScreen(viewModel: ChatViewModel) {
             onSave = viewModel::saveSettings,
         )
     }
+}
+
+
+/** Owns the drawer-offset state read so drag frames only recompose the wordmark. */
+@Composable
+private fun DrawerBrandButton(drawer: androidx.compose.material3.DrawerState, drawerPixels: Float, onClick: () -> Unit, modifier: Modifier, foreground: androidx.compose.ui.graphics.Color) {
+    val progress = if (drawer.currentOffset.isNaN()) { if (drawer.isOpen) 1f else 0f } else (1f + drawer.currentOffset / drawerPixels).coerceIn(0f, 1f)
+    FridayBrand(progress, onClick, modifier, foreground = foreground)
 }

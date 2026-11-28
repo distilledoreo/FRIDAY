@@ -9,21 +9,31 @@ from .workspace import install, context_managed
 REASONING_EFFORT = {'low': 'low', 'medium': 'medium', 'high': 'xhigh'}
 
 
-def chat_sampling(level='high'):
+def chat_sampling(level='high', model_id=None):
     """Settings for a chat turn the user reads. Reasoning catches the trick questions, miscounts and repeated tool
     calls the model makes without it; it streams separately and is not saved. `level` is off, low, medium or high
     (True/False are accepted as high/off). FRIDAY_CHAT_THINKING=0 turns it off everywhere."""
     level = 'high' if level is True else 'off' if level is False else level
+    is_inkling = 'inkling' in str(model_id or '').lower()
     if level not in REASONING_EFFORT or os.environ.get('FRIDAY_CHAT_THINKING', '1') == '0':
+        if is_inkling:
+            return {'temperature': .7, 'max_tokens': 4096, 'reasoning_effort': 'none',
+                    'chat_template_kwargs': {'enable_thinking': False}}
         return {'temperature': .3, 'max_tokens': 4096, 'chat_template_kwargs': {'enable_thinking': False}}
+    if is_inkling:
+        effort = 'high' if level == 'high' else REASONING_EFFORT[level]
+        return {'temperature': 1.0, 'max_tokens': 12288, 'reasoning_effort': effort,
+                'chat_template_kwargs': {'enable_thinking': True, 'reasoning_effort': effort}}
     # Qwen's recommended sampling for thinking mode; greedy-ish decoding makes it loop.
     return {'temperature': .6, 'top_p': .95, 'top_k': 20, 'max_tokens': 12288,
             'chat_template_kwargs': {'enable_thinking': True, 'reasoning_effort': REASONING_EFFORT[level]}}
 
 
-def enable(app, auth, llm, search, fetch, fetch_request_type, data_dir):
+def enable(app, auth, llm, search, fetch, fetch_request_type, data_dir, switcher=None):
     async def model(messages, tools, model_id=None, private=False):
-        model_id = model_id or os.environ.get('ASSISTANT_MODEL')
+        if switcher is not None and model_id:
+            await switcher.ensure_active(model_id)
+        model_id = model_id or (switcher.active_id if switcher is not None else None) or os.environ.get('ASSISTANT_MODEL')
         if not model_id:
             response = await llm.get('/v1/models')
             response.raise_for_status()
@@ -38,14 +48,17 @@ def enable(app, auth, llm, search, fetch, fetch_request_type, data_dir):
         return response.json()['choices'][0]['message']
 
     async def stream_model(messages, tools, report, model_id=None, thinking='high', private=False):
-        model_id = model_id or os.environ.get('ASSISTANT_MODEL')
+        if switcher is not None and model_id:
+            await switcher.ensure_active(model_id)
+        model_id = model_id or (switcher.active_id if switcher is not None else None) or os.environ.get('ASSISTANT_MODEL')
         if not model_id:
             response = await llm.get('/v1/models'); response.raise_for_status()
             model_id = response.json()['data'][0]['id']
         answer = {'role': 'assistant', 'content': ''}
         calls = {}
         async with llm.stream('POST', '/v1/chat/completions', json={
-            'model': model_id, 'messages': messages, 'tools': tools, 'stream': True, **chat_sampling(thinking), 'id_slot': 1,
+            'model': model_id, 'messages': messages, 'tools': tools, 'stream': True,
+            **chat_sampling(thinking, model_id=model_id), 'id_slot': 1,
             # A private chat: nothing of it is cached or recorded by the model server.
             **({'cache_prompt': False} if private else {}),
         }) as response:

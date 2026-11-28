@@ -167,7 +167,7 @@ private fun PauseGlyph(color: Color) {
 private fun VoiceWave(phase: VoicePhase, level: Float) {
     val palette = LocalFridayPalette.current
     var time by remember { mutableFloatStateOf(0f) }
-    val moving = phase != VoicePhase.PAUSED && !palette.reducedMotion
+    val moving = phase != VoicePhase.PAUSED && !palette.reducedMotion && com.localfirst.assistant.ui.rememberAppVisible()
     LaunchedEffect(moving) { while (moving && isActive) { delay(33); time += .033f } }
     val heard by animateFloatAsState(level.coerceIn(0f, 1f), tween(120), label = "voice level")
     val energy = when (phase) {

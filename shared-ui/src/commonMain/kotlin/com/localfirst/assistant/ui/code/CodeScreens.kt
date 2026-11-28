@@ -1,14 +1,18 @@
 @file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package com.localfirst.assistant.ui.code
 
+import com.localfirst.assistant.ui.safeOpen
+
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -84,10 +88,30 @@ fun CodeHome(state: CodeState, code: CodeWorkspace) {
             item {
                 val project = state.project
                 if (project == null && state.loaded) ConnectRepository { picking = true }
-                else TaskComposer(prompt, { prompt = it }, project, state.base ?: project?.defaultBranch, state.busy,
-                    onRepo = { picking = true }, onBranch = { branching = true },
-                    modelChoice = modelChoice, onModel = { modelChoice = it },
-                    onSend = { code.startTask(prompt, modelChoice, if (planning) "plan" else "code") { prompt = "" } })
+                else TaskComposer(
+                    prompt = prompt,
+                    onPrompt = { prompt = it },
+                    project = project,
+                    branch = state.base ?: project?.defaultBranch,
+                    busy = state.busy,
+                    onRepo = { picking = true },
+                    onBranch = { branching = true },
+                    modelChoice = modelChoice,
+                    onModel = { modelChoice = it },
+                    options = state.options,
+                    localModelId = state.localModelId,
+                    onLocalModel = code::selectLocalModel,
+                    agyModelId = state.agyModelId,
+                    onAgyModel = code::selectAgyModel,
+                    onSend = {
+                        val selectedId = when (modelChoice) {
+                            "local" -> state.localModelId
+                            "agy" -> state.agyModelId
+                            else -> null
+                        }
+                        code.startTask(prompt, modelChoice, if (planning) "plan" else "code", selectedId) { prompt = "" }
+                    },
+                )
             }
             if (state.tasks.isNotEmpty()) item { Label("Tasks") }
             else if (state.loaded && state.projects.isNotEmpty()) item {
@@ -153,22 +177,115 @@ private fun ConnectRepository(onAdd: () -> Unit) {
 }
 
 @Composable
-private fun TaskComposer(prompt: String, onPrompt: (String) -> Unit, project: CodeProject?, branch: String?, busy: Boolean,
-                         onRepo: () -> Unit, onBranch: () -> Unit, modelChoice: String, onModel: (String) -> Unit, onSend: () -> Unit) {
+private fun TaskComposer(
+    prompt: String,
+    onPrompt: (String) -> Unit,
+    project: CodeProject?,
+    branch: String?,
+    busy: Boolean,
+    onRepo: () -> Unit,
+    onBranch: () -> Unit,
+    modelChoice: String,
+    onModel: (String) -> Unit,
+    options: CodeOptions,
+    localModelId: String?,
+    onLocalModel: (String) -> Unit,
+    agyModelId: String?,
+    onAgyModel: (String) -> Unit,
+    onSend: () -> Unit,
+) {
+    var agyMenuOpen by remember { mutableStateOf(false) }
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 10.dp)) {
             TextField(prompt, onPrompt, placeholder = { Text("Describe a coding task") }, minLines = 3, maxLines = 10,
                 modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
-            Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 FilterChip(selected = modelChoice == "auto", onClick = { onModel("auto") }, enabled = !busy,
                     label = { Text("Automatic") })
                 FilterChip(selected = modelChoice == "local", onClick = { onModel("local") }, enabled = !busy,
                     label = { Text("Local model") })
+                if (options.agyAvailable) {
+                    FilterChip(selected = modelChoice == "agy", onClick = { onModel("agy") }, enabled = !busy,
+                        label = { Text("Antigravity") })
+                }
             }
-            Text(if (modelChoice == "local") "Uses your PC's local model for this task and follow-ups."
-                else "Uses ranked free cloud models, with local fallback.",
+            if (modelChoice == "local" && options.localModels.isNotEmpty()) {
+                Row(
+                    Modifier.padding(horizontal = 8.dp, vertical = 2.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    options.localModels.forEach { local ->
+                        val selected = (localModelId ?: options.activeLocal) == local.id
+                        val suffix = if (local.active) " · loaded" else ""
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onLocalModel(local.id) },
+                            enabled = !busy,
+                            label = { Text("${local.shortLabel}$suffix", maxLines = 1) },
+                        )
+                    }
+                }
+            } else if (modelChoice == "agy" && options.agyFamilies.isNotEmpty()) {
+                val activeFamily = options.findAgyFamily(agyModelId)
+                val activeLevel = options.findAgyLevel(agyModelId) ?: activeFamily?.levels?.firstOrNull()
+                Column(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box {
+                        AssistChip(
+                            onClick = { agyMenuOpen = true },
+                            enabled = !busy,
+                            label = { Text("${activeFamily?.name ?: "Select model"} ▾", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                        DropdownMenu(expanded = agyMenuOpen, onDismissRequest = { agyMenuOpen = false }) {
+                            options.agyFamilies.forEach { family ->
+                                DropdownMenuItem(
+                                    text = { Text(family.name) },
+                                    onClick = {
+                                        agyMenuOpen = false
+                                        val preferred = family.levels.firstOrNull { it.level.equals(activeLevel?.level, ignoreCase = true) }
+                                            ?: family.levels.firstOrNull { it.level.equals("High", ignoreCase = true) }
+                                            ?: family.levels.firstOrNull()
+                                        preferred?.let { onAgyModel(it.id) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (activeFamily != null && activeFamily.levels.isNotEmpty()) {
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            activeFamily.levels.forEach { lvl ->
+                                FilterChip(
+                                    selected = activeLevel?.id == lvl.id,
+                                    onClick = { onAgyModel(lvl.id) },
+                                    enabled = !busy,
+                                    label = { Text(lvl.level, maxLines = 1) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            val hint = when (modelChoice) {
+                "local" -> {
+                    val chosen = options.localModels.firstOrNull { it.id == (localModelId ?: options.activeLocal) }
+                    if (chosen != null) "Uses ${chosen.label} on your PC for this task and follow-ups."
+                    else "Uses your PC's local model for this task and follow-ups."
+                }
+                "agy" -> {
+                    val chosen = options.findAgyLevel(agyModelId)
+                    if (chosen != null) "Runs Antigravity CLI with ${chosen.label} in this task's worktree."
+                    else "Runs Antigravity CLI in this task's worktree."
+                }
+                else -> "Uses ranked free cloud models, with local fallback."
+            }
+            Text(hint,
                 Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(start = 8.dp)) {
@@ -176,7 +293,7 @@ private fun TaskComposer(prompt: String, onPrompt: (String) -> Unit, project: Co
                     ComposerChip(project?.name ?: "Repository", LineIcons.Code, onRepo, Modifier.weight(1f, fill = false))
                     if (project != null) ComposerChip(branch ?: project.defaultBranch, LineIcons.Branch, onBranch, Modifier.weight(1f, fill = false))
                 }
-                val enabled = prompt.isNotBlank() && project != null && !busy
+                val enabled = prompt.isNotBlank() && project != null && !busy && (modelChoice != "agy" || options.agyAvailable)
                 FilledIconButton(onClick = onSend, enabled = enabled, modifier = Modifier.size(40.dp).semantics { contentDescription = "Start task" }) {
                     Icon(LineIcons.Send, null, Modifier.size(20.dp))
                 }
@@ -370,7 +487,7 @@ fun CodeTaskScreen(state: CodeState, code: CodeWorkspace) {
                         add("Base branch and conflicts" to { merging = true })
                         if (view.task.mode == "plan") add("Approve plan and implement" to { implementing = true })
                     }
-                    view?.pr?.let { pr -> add("Open pull request" to { uri.openUri(pr.url) }) }
+                    view?.pr?.let { pr -> add("Open pull request" to { uri.safeOpen(pr.url) }) }
                     if (view?.pr != null) add("Review and CI" to { collaboration = true })
                     if (view != null && !view.busy && view.task.kind != "local") add("Push branch" to code::push)
                     add("Discard task" to { discarding = true })
@@ -378,7 +495,8 @@ fun CodeTaskScreen(state: CodeState, code: CodeWorkspace) {
             })
     }, bottomBar = {
         if (tab == 0 && view != null) TaskBottomBar(view, state.busy, onFollowUp = code::followUp, onStop = code::stop,
-            onPropose = { proposing = true }, onOpenPr = { view.pr?.let { uri.openUri(it.url) } }, onQueue = code::queue, onSteer = code::steer)
+            onPropose = { proposing = true }, onOpenPr = { view.pr?.let { uri.safeOpen(it.url) } }, onQueue = code::queue,
+            onSteer = code::steer, onResumeQueue = { code.pauseQueue(false) })
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (view == null || view.busy || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider(color = Color.Transparent, thickness = 4.dp)
@@ -512,7 +630,7 @@ private fun TaskConversation(view: CodeTaskView, busy: Boolean, code: CodeWorksp
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 item(key = "model-timing") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(if (view.task.modelChoice == "local") "Local model" else "Automatic model selection",
+                Text(when (view.task.modelChoice) { "local" -> "Local model"; "agy" -> "Antigravity"; else -> "Automatic model selection" },
                     style = MaterialTheme.typography.labelLarge)
                 if (view.task.mode == "plan") Text("Read-only plan · approve implementation from the task menu", style = MaterialTheme.typography.bodySmall)
                 view.elapsedSeconds?.let { seconds ->
@@ -618,10 +736,16 @@ private fun StepRow(step: CodeItem, running: Boolean) {
 
 @Composable
 private fun TaskBottomBar(view: CodeTaskView, busy: Boolean, onFollowUp: (String) -> Unit, onStop: () -> Unit, onPropose: () -> Unit, onOpenPr: () -> Unit,
-                          onQueue: (String) -> Unit, onSteer: (String) -> Unit) {
+                          onQueue: (String) -> Unit, onSteer: (String) -> Unit, onResumeQueue: () -> Unit = {}) {
     var message by rememberSaveable(view.task.id) { mutableStateOf("") }
-    var delivery by rememberSaveable(view.task.id) { mutableStateOf("send") }
-    LaunchedEffect(view.busy, view.waiting) { if ((view.busy || view.waiting) && delivery == "send") delivery = "queue" }
+    var delivery by rememberSaveable(view.task.id) { mutableStateOf(if (view.busy || view.waiting) "steer" else "send") }
+    LaunchedEffect(view.busy, view.waiting) {
+        if (view.busy || view.waiting) {
+            if (delivery == "send") delivery = "steer"
+        } else {
+            if (delivery == "steer") delivery = "send"
+        }
+    }
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val pr = view.pr
@@ -629,10 +753,17 @@ private fun TaskBottomBar(view: CodeTaskView, busy: Boolean, onFollowUp: (String
             else if (!view.busy && view.changes.stats.changed && view.task.kind in setOf("github", "gitlab")) Button(onClick = onPropose, enabled = !busy, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
                 Text(if (view.task.kind == "gitlab") "Create merge request" else "Create pull request")
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!view.busy && !view.waiting) FilterChip(delivery == "send", { delivery = "send" }, label = { Text("Send now") })
-                FilterChip(delivery == "queue", { delivery = "queue" }, label = { Text("Queue") })
-                if (view.busy || view.waiting) FilterChip(delivery == "steer", { delivery = "steer" }, label = { Text("Stop & steer") })
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (view.busy || view.waiting) {
+                    FilterChip(delivery == "steer", { delivery = "steer" }, label = { Text("Stop & steer") })
+                    FilterChip(delivery == "queue", { delivery = "queue" }, label = { Text("Queue") })
+                } else {
+                    FilterChip(delivery == "send", { delivery = "send" }, label = { Text("Send now") })
+                    FilterChip(delivery == "queue", { delivery = "queue" }, label = { Text("Queue") })
+                }
+                if (view.queue.paused && view.queue.pending > 0) {
+                    AssistChip(onClick = onResumeQueue, enabled = !busy, label = { Text("Queue paused (${view.queue.pending}) · Resume") })
+                }
             }
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 6.dp)) {

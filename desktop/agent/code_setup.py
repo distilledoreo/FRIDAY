@@ -104,7 +104,7 @@ class ProjectSetup:
 
     async def prepare(self, task_id):
         task = self.code.task(task_id)
-        if self.code.pc.agent_of(task['session']) == 'friday-code-plan': raise HTTPException(409, 'Approve implementation before running environment setup')
+        if self.code.session_agent(task) == 'friday-code-plan': raise HTTPException(409, 'Approve implementation before running environment setup')
         project = self.code.project(task['project'])
         if not project['setup']: raise HTTPException(409, 'Configure reviewed setup commands in the repository menu first')
         await self.code.require_idle(task)

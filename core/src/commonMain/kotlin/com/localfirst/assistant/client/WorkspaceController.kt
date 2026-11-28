@@ -19,6 +19,14 @@ private fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.conten
 private val WORKING = setOf("running", "scheduled", "waiting")
 private val WEB_TOOLS = setOf("web_search", "fetch_page")
 
+data class LocalModel(
+    val id: String,
+    val label: String,
+    val shortLabel: String = label,
+    val active: Boolean = false,
+    val switching: Boolean = false,
+)
+
 data class WorkspaceState(
     val incognito: Boolean = false, val privateChat: StoredConversation? = null,
     val attachments: List<Attachment> = emptyList(), val streamingText: String = "",
@@ -57,6 +65,7 @@ data class WorkspaceState(
     val privateSession: String? = null,
     /** The chosen model (this device's choice, as on the phone) and the computer's models; null uses its default. */
     val model: String? = null, val connection: String? = null, val models: List<String> = emptyList(),
+    val localModels: List<LocalModel> = emptyList(), val activeLocalModel: String? = null, val switchingModel: String? = null,
 ) {
     val active get() = if (incognito) privateChat?.let { SharedChat(SyncItem(it.summary.id, 0), it) } else chats.firstOrNull { it.item.id == activeId }
     /** The open chat with the running job's steps so far. */
@@ -106,6 +115,7 @@ class WorkspaceController(
     private var polling: Job? = null
     private var watching: Job? = null
     private var generation: Job? = null
+    private var modelSwitchJob: Job? = null
     private var memoryStale = false
     private var memoryQuery = ""
     private var groundingAttempted = false
@@ -141,6 +151,57 @@ class WorkspaceController(
     fun dismissError() { mutable.update { it.copy(error = null) } }
     fun dismissNotice() { mutable.update { it.copy(notice = null) } }
     fun setModel(id: String?) { mutable.update { it.copy(model = id?.takeIf { m -> m.isNotBlank() }) } }
+    private fun applyModelStatus(obj: JsonObject) {
+        val rows = obj["models"]?.rows().orEmpty().mapNotNull { row ->
+            val id = row.text("id")
+            if (id.isBlank()) null else LocalModel(
+                id = id,
+                label = row.text("label").ifBlank { id },
+                shortLabel = row.text("short_label").ifBlank { row.text("label").ifBlank { id } },
+                active = (row["active"] as? JsonPrimitive)?.booleanOrNull == true,
+                switching = (row["switching"] as? JsonPrimitive)?.booleanOrNull == true,
+            )
+        }
+        val active = obj.text("active").takeIf { it.isNotBlank() }
+        val switching = obj.text("switching_to").takeIf { it.isNotBlank() }
+        val err = obj.text("error").takeIf { it.isNotBlank() }
+        mutable.update {
+            it.copy(
+                localModels = rows,
+                activeLocalModel = active ?: it.activeLocalModel,
+                switchingModel = switching,
+                models = if (rows.isNotEmpty()) rows.map { m -> m.id } else it.models,
+                model = if (rows.isNotEmpty()) (active ?: it.model) else it.model,
+                error = err ?: it.error,
+            )
+        }
+    }
+    fun selectLocalModel(id: String) {
+        val identity = epoch
+        modelSwitchJob?.cancel()
+        modelSwitchJob = scope.launch {
+            try {
+                mutable.update { it.copy(switchingModel = id, error = null) }
+                val res = repository.gateway.request("/workspace/models/select", "POST", buildJsonObject { put("model", id) }) as? JsonObject
+                if (identity != epoch) return@launch
+                if (res != null) applyModelStatus(res)
+                while (identity == epoch && state.value.switchingModel != null) {
+                    delay(2000)
+                    val poll = repository.gateway.request("/workspace/models") as? JsonObject ?: break
+                    if (identity != epoch) return@launch
+                    applyModelStatus(poll)
+                }
+                if (identity == epoch && state.value.switchingModel == null && state.value.error == null) {
+                    val label = state.value.localModels.firstOrNull { it.id == state.value.activeLocalModel }?.label ?: id
+                    mutable.update { it.copy(notice = "Switched model to $label.") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (identity == epoch) mutable.update { it.copy(switchingModel = null, error = e.message ?: "Could not switch model") }
+            }
+        }
+    }
     fun setImageMode(enabled: Boolean) { mutable.update { it.copy(imageMode = enabled && !it.incognito) } }
     fun saveImageSettings(settings: ImageSettings) {
         settings.validate()?.let { reportError(it); return }
@@ -273,9 +334,14 @@ class WorkspaceController(
         // Saved only after the computer accepted it; connecting without "remember" forgets an older one.
         if (identity == epoch) { if (remember) savedSignIn?.save(baseUrl, token) else savedSignIn?.clear() }
         // The computer's models, for choosing one; optional.
+        val modelStatus = try { repository.gateway.request("/workspace/models") as? JsonObject }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { null }
         val models = try { (repository.gateway.request("/v1/models") as? JsonObject)?.get("data")?.rows()?.map { it.text("id") }?.filter { it.isNotBlank() }.orEmpty() }
             catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
-        if (identity == epoch) mutable.update { it.copy(connected = true, models = models, model = it.model?.takeIf { m -> m in models }) }
+        if (identity == epoch) {
+            mutable.update { it.copy(connected = true, models = models, model = it.model?.takeIf { m -> m in models }) }
+            if (modelStatus != null) applyModelStatus(modelStatus)
+        }
         // A reload lands on a new chat: bring back what was being typed there.
         if (identity == epoch && state.value.activeId == null && state.value.draft.isEmpty() && !state.value.incognito) {
             recovery()?.load(draftKey(null, state.value.projectId))?.let { text -> mutable.update { it.copy(draft = text) } }

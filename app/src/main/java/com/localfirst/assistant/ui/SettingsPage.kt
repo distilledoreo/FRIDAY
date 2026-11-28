@@ -139,7 +139,7 @@ internal fun SettingsPage(
                     Button(shape = MaterialTheme.shapes.small,
                         onClick = {
                             onSave(
-                                ServerSettings(
+                                initial.copy(
                                     baseUrl = baseUrl,
                                     model = model,
                                     apiKey = apiKey,

@@ -57,8 +57,10 @@ class GpuGate:
                                          'message': f'Chat is paused while a video renders on both GPUs, back in about {minutes} min.'},
                                     headers={'Retry-After': '60', 'X-Assistant-GPU-Busy': 'video'})
             if self.exclusive:
+                msg = ('Switching local model. Retry shortly.' if self.phase == 'switching_model'
+                       else 'GPU is generating an image or restoring chat. Retry shortly.')
                 raise HTTPException(503, {'code': 'gpu_busy', 'phase': self.phase,
-                                         'message': 'GPU is generating an image or restoring chat. Retry shortly.'},
+                                         'message': msg},
                                     headers={'Retry-After': '3', 'X-Assistant-GPU-Busy':'1'})
             self.readers += 1
 

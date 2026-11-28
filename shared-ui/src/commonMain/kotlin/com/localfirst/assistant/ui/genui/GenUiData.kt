@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -66,6 +68,7 @@ import com.localfirst.assistant.genui.UiText
 import com.localfirst.assistant.ui.theme.LocalFridayPalette
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private fun num(v: Any?): Double? = when (v) { is Number -> v.toDouble(); is String -> v.replace(",", "").replace("$", "").removeSuffix("%").trim().toDoubleOrNull(); else -> null }
@@ -176,7 +179,17 @@ private fun Chart(e: UiElement) {
                     Text(format(minValue + range / 2), style = MaterialTheme.typography.labelSmall, color = labelColor)
                     Text(format(minValue), style = MaterialTheme.typography.labelSmall, color = labelColor)
                 }
-                Canvas(Modifier.weight(1f).fillMaxHeight().clickable { selected = selected?.let { (it + 1) % data.labels.size } ?: 0 }) {
+                Canvas(Modifier.weight(1f).fillMaxHeight().pointerInput(type, data.labels.size) {
+                    detectTapGestures { tap ->
+                        val n = data.labels.size
+                        val slot = if (type == "line" || type == "area" || type == "scatter") {
+                            if (n <= 1) size.width.toFloat() else size.width.toFloat() / (n - 1)
+                        } else size.width.toFloat() / n.coerceAtLeast(1)
+                        val index = if (type == "line" || type == "area" || type == "scatter") (tap.x / slot).roundToInt() else (tap.x / slot).toInt()
+                        val next = index.coerceIn(0, n - 1)
+                        selected = if (selected == next) null else next
+                    }
+                }) {
                     val n = data.labels.size
                     fun y(v: Double) = size.height - ((v - minValue) / range * size.height).toFloat()
                     for (k in 0..2) drawLine(grid, Offset(0f, size.height * k / 2), Offset(size.width, size.height * k / 2), 1f)
@@ -263,10 +276,12 @@ private fun Countdown(e: UiElement, totalSeconds: Long?, target: Long?) {
     var remaining by rememberSaveable(e.key) { mutableLongStateOf(totalSeconds ?: 0L) }
     var running by rememberSaveable(e.key) { mutableStateOf(target != null || e.bool("autoStart") == true) }
     var now by remember { mutableLongStateOf(PlatformSystem.currentTimeMillis()) }
-    LaunchedEffect(running, target) {
-        while (running) {
+    val visible = com.localfirst.assistant.ui.rememberAppVisible()
+    LaunchedEffect(running, target, visible) {
+        while (running && visible) {
             delay(1000)
             now = PlatformSystem.currentTimeMillis()
+            if (target != null && now >= target) break
             if (target == null) { remaining = (remaining - 1).coerceAtLeast(0); if (remaining == 0L) running = false }
         }
     }
@@ -418,12 +433,14 @@ internal fun registerData() {
     }
     GenUiRegistry.register("steps") { e ->
         val steps = e.children.filterIsInstance<UiElement>()
-        var done by rememberSaveable(e.key) { mutableStateOf(steps.mapIndexedNotNull { i, s -> i.takeIf { s.string("status") == "done" } }.toSet()) }
+        val store = LocalGenUi.current.fields
+        val savedDone = (store?.get(e.key + ":done") as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }?.toSet()
+        var done by remember(e.key) { mutableStateOf(savedDone ?: steps.mapIndexedNotNull { i, s -> i.takeIf { s.string("status") == "done" } }.toSet()) }
         val accent = tokenColor("accent") ?: MaterialTheme.colorScheme.primary
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             steps.forEachIndexed { i, s ->
                 val finished = i in done
-                Row(Modifier.fillMaxWidth().clickable { done = if (finished) done - i else done + i }, verticalAlignment = Alignment.Top) {
+                Row(Modifier.fillMaxWidth().clickable { done = if (finished) done - i else done + i; store?.set(e.key + ":done", done.toList()) }, verticalAlignment = Alignment.Top) {
                     Box(Modifier.size(26.dp).clip(CircleShape).background(if (finished) accent else accent.copy(alpha = .14f)), contentAlignment = Alignment.Center) {
                         Text(if (finished) "✓" else "${i + 1}", style = MaterialTheme.typography.labelLarge, color = if (finished) MaterialTheme.colorScheme.onPrimary else accent)
                     }
@@ -438,9 +455,16 @@ internal fun registerData() {
     GenUiRegistry.register("checklist") { e -> Column { e.children.forEach { child -> androidx.compose.runtime.key(child.key) { GenNode(child) } } } }
     GenUiRegistry.register("check") { e ->
         val context = LocalGenUi.current
-        var checked by rememberSaveable(e.key) { mutableStateOf(e.bool("checked") == true) }
-        Row(Modifier.fillMaxWidth().clickable { checked = !checked; e.callback("onChange")?.let { context.dispatch(it, listOf(checked)) } }, verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked, { checked = it; e.callback("onChange")?.let { cb -> context.dispatch(cb, listOf(it)) } })
+        val store = context.fields
+        val saved = store?.get(e.key) as? Boolean
+        var checked by remember(e.key) { mutableStateOf(saved ?: (e.bool("checked") == true)) }
+        fun change(next: Boolean) {
+            checked = next
+            store?.set(e.key, next)
+            e.callback("onChange")?.let { context.dispatch(it, listOf(next)) }
+        }
+        Row(Modifier.fillMaxWidth().clickable { change(!checked) }, verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked, { change(it) })
             Text(e.string("label") ?: plain(e.children), style = MaterialTheme.typography.bodyLarge, color = if (checked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 textDecoration = if (checked) androidx.compose.ui.text.style.TextDecoration.LineThrough else null)
         }

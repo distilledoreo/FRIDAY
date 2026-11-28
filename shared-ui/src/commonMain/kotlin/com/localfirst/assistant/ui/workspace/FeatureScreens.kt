@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package com.localfirst.assistant.ui.workspace
 
+import com.localfirst.assistant.ui.safeOpen
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -353,14 +355,14 @@ fun AccountsScreen(vm: FeatureController) {
         item { Text("Connect email and calendar accounts to FRIDAY. Credentials stay in the computer’s vault. Sending and calendar changes require separate, exact approvals.")
             listOf("Read mail" to (mail to { v: Boolean -> mail = v }), "Read calendar" to (calendar to { v: Boolean -> calendar = v }), "Send mail" to (send to { v: Boolean -> send = v }), "Write calendar" to (write to { v: Boolean -> write = v })).forEach { (label, choice) -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(choice.first, choice.second); Text(label) } }
         }
-        items(state.providers, key = { it.string("provider") }) { provider -> Column {
+        itemsIndexed(state.providers, key = { index, provider -> "provider-${provider.string("provider")}-$index" }) { _, provider -> Column {
             Text(provider.string("provider").replaceFirstChar(Char::uppercase), style = MaterialTheme.typography.titleMedium)
             Row { TextButton({ setup = provider.string("provider") }) { Text("Configure OAuth application") }
                 Button({ vm.beginOAuth(provider.string("provider"), listOfNotNull("mail_read".takeIf { mail }, "calendar_read".takeIf { calendar }, "mail_send".takeIf { send }, "calendar_write".takeIf { write })) }, enabled = !state.busy && provider.flag("configured") && (mail || calendar || send || write) && state.oauth == null) { Text("Sign in") }
             }
         } }
         state.oauth?.let { flow -> item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            flow.string("authorization_url").takeIf { it.startsWith("https://") }?.let { url -> Button({ if (oauthLaunch != null) oauthLaunch(url) else uri.openUri(url) }) { Text("Open provider sign-in") } }
+            flow.string("authorization_url").takeIf { it.startsWith("https://") }?.let { url -> Button({ if (oauthLaunch != null) oauthLaunch(url) else uri.safeOpen(url) }) { Text("Open provider sign-in") } }
                 ?: Text("Complete sign-in in the Android authorization dialog.")
             OutlinedTextField(code, { code = it.take(8192) }, Modifier.fillMaxWidth(), label = { Text("Authorization code") }, visualTransformation = PasswordVisualTransformation())
             OutlinedTextField(returnedState, { returnedState = it.take(128) }, Modifier.fillMaxWidth(), label = { Text("State from provider redirect") })
@@ -376,7 +378,7 @@ fun AccountsScreen(vm: FeatureController) {
             Button({ vm.change("/workspace/agent/accounts/imap", body = buildJsonObject { put("email", email); put("username", username); put("password", password); put("imap_host", host); if (smtpHost.isNotBlank()) { put("smtp_host", smtpHost); put("smtp_port", smtpPort.toInt()); put("smtp_username", smtpUser.ifBlank { username }); put("smtp_password", smtpPassword.ifBlank { password }) } })?.invokeOnCompletion { password = ""; smtpPassword = "" } }, enabled = !state.busy && email.isNotBlank() && username.isNotBlank() && host.isNotBlank() && password.isNotBlank() && (smtpHost.isBlank() || smtpPort.toIntOrNull() in 1..65535)) { Text("Connect mail account") }
         }
         if (state.accounts.isEmpty()) item { Text("No connected accounts.") }
-        items(state.accounts, key = { it.string("id") }) { account -> FridayCard(Modifier.fillMaxWidth()) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(account.string("label")); Text(account.string("provider"), style = MaterialTheme.typography.labelMedium) }; TextButton({ vm.readAccount("/workspace/agent/accounts/${account.string("id")}/mail") }) { Text("Inbox") }
+        itemsIndexed(state.accounts, key = { index, account -> "account-${account.string("id")}-$index" }) { _, account -> FridayCard(Modifier.fillMaxWidth()) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(account.string("label")); Text(account.string("provider"), style = MaterialTheme.typography.labelMedium) }; TextButton({ vm.readAccount("/workspace/agent/accounts/${account.string("id")}/mail") }) { Text("Inbox") }
                 if (account.string("provider") != "imap") TextButton({
                     val now = com.localfirst.assistant.platform.PlatformSystem.currentTimeMillis().toDouble()
                     fun encoded(value: Double) = com.localfirst.assistant.platform.PlatformNet.encodeUrl(com.localfirst.assistant.platform.PlatformTime.isoString(value))
@@ -384,9 +386,9 @@ fun AccountsScreen(vm: FeatureController) {
                 }) { Text("Calendar") }
                 TextButton({ removing = account }) { Text("Remove") } } } }
         state.accountContent?.let { content ->
-            items(content["messages"]?.rows().orEmpty(), key = { "mail-" + it.string("id") }) { message -> TextButton({ vm.readAccount("/workspace/agent/accounts/${content.string("account_id")}/mail/" + com.localfirst.assistant.platform.PlatformNet.encodeUrl(message.string("id"))) }) { Text("${message.string("subject")} · ${message.string("from")}") } }
+            itemsIndexed(content["messages"]?.rows().orEmpty(), key = { index, message -> "mail-${message.string("id")}-$index" }) { _, message -> TextButton({ vm.readAccount("/workspace/agent/accounts/${content.string("account_id")}/mail/" + com.localfirst.assistant.platform.PlatformNet.encodeUrl(message.string("id"))) }) { Text("${message.string("subject")} · ${message.string("from")}") } }
             (content["message"] as? JsonObject)?.let { message -> item { Text(message.string("subject"), style = MaterialTheme.typography.titleLarge); SelectionContainer { Text(message.string("body")) } } }
-            items(content["events"]?.rows().orEmpty(), key = { "event-" + it.string("id") }) { event -> Text("${event.string("title")} · ${event["start"]} · ${event.string("location")}") }
+            itemsIndexed(content["events"]?.rows().orEmpty(), key = { index, event -> "event-${event.string("id")}-$index" }) { _, event -> Text("${event.string("title")} · ${event["start"]} · ${event.string("location")}") }
         }
     }
     setup?.let { provider -> AlertDialog(onDismissRequest = { setup = null; secret = "" }, title = { Text("Configure $provider") }, text = { Column { OutlinedTextField(clientId, { clientId = it.take(300) }, label = { Text("Client ID") }); if (provider == "google") OutlinedTextField(secret, { secret = it.take(500) }, label = { Text("Client secret") }, visualTransformation = PasswordVisualTransformation()) } }, confirmButton = { TextButton({ vm.change("/workspace/agent/accounts/config/$provider", body = buildJsonObject { put("client_id", clientId); if (provider == "google") put("client_secret", secret) }); secret = ""; setup = null }) { Text("Save") } }, dismissButton = { TextButton({ secret = ""; setup = null }) { Text("Cancel") } }) }

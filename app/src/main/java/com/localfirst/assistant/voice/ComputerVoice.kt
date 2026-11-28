@@ -98,7 +98,7 @@ class ComputerVoiceClient(private val baseUrl: String, private val apiKey: Strin
     suspend fun transcribe(pcm16k: ShortArray): String = withContext(Dispatchers.IO) {
         val (code, body) = request("POST", "/transcribe", Wav.encode(pcm16k, 16_000), "audio/wav", timeoutMs = 30_000)
         if (code != 200) throw IOException("transcription failed (HTTP $code)")
-        JSONObject(String(body)).optString("text").trim()
+        JSONObject(String(body)).let { if (it.isNull("text")) "" else it.optString("text") }.trim()
     }
 
     suspend fun speak(text: String, voice: String): Wav.Decoded = withContext(Dispatchers.IO) {

@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,9 +15,13 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
@@ -150,6 +155,49 @@ class GenUiRenderTest {
         assertTrue(sent, sent.contains("- City: Lisbon"))
         assertTrue(sent, sent.contains("- Nights: 4"))
         assertTrue(sent, sent.contains("- Flexible dates: false"))
+    }
+
+    @Test
+    fun disabledInputsCannotBeChanged() {
+        val runtime = UiRuntime()
+        val nodes = runtime.load(UiCompiler.compile("""
+            <stepper label="Nights" defaultValue={3} disabled/>
+        """.trimIndent(), complete = true)).nodes
+        val context = GenUiContext({ _, _ -> }, {}, null, emptyMap(), false)
+        compose.setContent {
+            AssistantTheme(preferences = AppearanceSettings(theme = ThemeMode.LIGHT, reducedMotion = true)) {
+                Surface(Modifier.fillMaxSize()) { GenUiContent(nodes, context, Modifier.padding(16.dp)) }
+            }
+        }
+        compose.onNodeWithText("+").assertIsNotEnabled()
+        compose.onNodeWithText("−").assertIsNotEnabled()
+    }
+
+    @Test
+    fun uncontrolledFieldValuesSurviveLeavingTheComposition() {
+        val fields = GenUiFieldStore()
+        val runtime = UiRuntime()
+        var nodes by mutableStateOf(runtime.load(UiCompiler.compile("""
+            <form>
+              <input name="city" label="City"/>
+            </form>
+        """.trimIndent(), complete = true)).nodes)
+        var shown by mutableStateOf(true)
+        val context = GenUiContext({ cb, args -> nodes = runtime.dispatch(cb, args).nodes }, {}, null, emptyMap(), false, fields = fields)
+        compose.setContent {
+            AssistantTheme(preferences = AppearanceSettings(theme = ThemeMode.LIGHT, reducedMotion = true)) {
+                Surface(Modifier.fillMaxSize()) {
+                    if (shown) GenUiContent(nodes, context, Modifier.padding(16.dp)) else Text("Away")
+                }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("Lisbon")
+        compose.waitForIdle()
+        shown = false
+        compose.waitForIdle()
+        shown = true
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextContains("Lisbon")
     }
 
     @Test

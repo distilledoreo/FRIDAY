@@ -67,6 +67,7 @@ internal fun GenUiMessage(index: Int, text: String, streaming: Boolean, host: Ge
             bindings = host.bindings,
             animate = streaming,
             appBlocks = session.appBlocks,
+            fields = session.fields,
         )
     }
     val nodes = result?.nodes

@@ -80,7 +80,7 @@ class WakeWordService : Service() {
         if (!PermissionBroker.isGranted(this, Manifest.permission.RECORD_AUDIO)) { stopSelf(); return START_NOT_STICKY }
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "Hey FRIDAY", NotificationManager.IMPORTANCE_LOW))
-        ServiceCompat.startForeground(this, 903, buildNotification(), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+        ServiceCompat.startForeground(this, 903, buildNotification(), if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
         active.value = true
         inUse.value = phoneInUse()
         ContextCompat.registerReceiver(this, screen, IntentFilter().apply {

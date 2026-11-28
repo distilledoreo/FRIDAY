@@ -72,7 +72,11 @@ async def health():
     # Whether the model server bounds the context itself. Clients that see True send the
     # whole history and let ORCHID decide; False means they must trim to fit before sending.
     managed = context_managed()
-    return JSONResponse({"ok": all(status.values()), "context_managed": managed, **status},
+    extra = {}
+    if model_switcher is not None:
+        extra["model"] = model_switcher.active_id
+        extra["switching_to"] = model_switcher.switching_to
+    return JSONResponse({"ok": all(status.values()), "context_managed": managed, **status, **extra},
                         status_code=200 if all(status.values()) else 503)
 
 
@@ -89,7 +93,8 @@ def reasoning_turn(body, request: Request):
     if "reasoning_effort" in body or "reasoning" in body or "enable_thinking" in template or "reasoning_effort" in template:
         return body
     from workspace.integration import chat_sampling
-    sampling = chat_sampling(level)
+    active = body.get("model") or (model_switcher.active_id if model_switcher is not None else None)
+    sampling = chat_sampling(level, model_id=active)
     return {**sampling, **body, "chat_template_kwargs": {**template, **sampling["chat_template_kwargs"]}}
 
 
@@ -97,12 +102,15 @@ def reasoning_turn(body, request: Request):
 @app.post("/v1/chat/completions", dependencies=auth, include_in_schema=False)
 async def chat(request: Request):
     from imagegen.privacy import prepare_chat
+    raw_body = await request.json()
     if request.headers.get("X-Assistant-Prime") == "1":
         # The app's new-chat opening, sent ahead of the first message; nothing is generated.
         if request.headers.get("X-Assistant-Incognito") == "1":
             return JSONResponse({"primed": "ignored"})
-        return JSONResponse({"primed": openings.prime(prompt_cache.stabilize(reasoning_turn(await request.json(), request)))})
-    body = await prepare_chat(reasoning_turn(await request.json(), request), request.headers.get("X-Assistant-Incognito") == "1", prompt_cache, openings)
+        return JSONResponse({"primed": openings.prime(prompt_cache.stabilize(reasoning_turn(raw_body, request)))})
+    if model_switcher is not None and isinstance(raw_body, dict) and raw_body.get("model"):
+        await model_switcher.ensure_active(raw_body.get("model"))
+    body = await prepare_chat(reasoning_turn(raw_body, request), request.headers.get("X-Assistant-Incognito") == "1", prompt_cache, openings)
     req = llm.build_request("POST", "/v1/chat/completions", json=body)
     try:
         upstream = await llm.send(req, stream=True)
@@ -127,6 +135,8 @@ async def chat(request: Request):
 
 @app.get("/v1/models", dependencies=auth, include_in_schema=False)
 async def models():
+    if model_switcher is not None:
+        return JSONResponse(model_switcher.openai_models())
     r = await llm.get("/v1/models")
     return JSONResponse(r.json(), status_code=r.status_code)
 
@@ -495,8 +505,13 @@ else:
     openings = prompt_cache.OpeningSnapshots(raw_llm, gpu_gate)
 app.on_event("startup")(openings.start)
 app.on_event("shutdown")(openings.stop)
+try:
+    from model_server.switcher import enable as enable_model_switcher
+except ImportError:
+    enable_model_switcher = None
+model_switcher = enable_model_switcher and enable_model_switcher(app, auth, raw_llm, gpu_gate)
 workspace_store = enable_workspace(app, auth, llm, search, fetch, FetchRequest,
-    WorkspacePath(__file__).resolve().parent.parent / "workspace-data")
+    WorkspacePath(__file__).resolve().parent.parent / "workspace-data", switcher=model_switcher)
 
 image_manager = enable_images(app, auth, workspace_store, raw_llm, gpu_gate,
     os.environ.get("FRIDAY_IMAGEGEN_CONFIG") or WorkspacePath(__file__).resolve().parent / "imagegen" / "config.json")
@@ -523,4 +538,4 @@ workspace_store.loopback = workspace_loopback(app, API_TOKEN)
 from agent.integration import enable as enable_friday_agent
 from pathlib import Path as FridayAgentPath
 friday_agent_store = enable_friday_agent(app, auth,
-    FridayAgentPath(__file__).resolve().parent.parent / "workspace-data" / "agent", search, gpu_gate)
+    FridayAgentPath(__file__).resolve().parent.parent / "workspace-data" / "agent", search, gpu_gate, switcher=model_switcher)

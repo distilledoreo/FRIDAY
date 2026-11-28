@@ -166,9 +166,10 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         fun component(context: Context) = ComponentName(context, PhoneControlAccessibilityService::class.java)
 
         fun isEnabled(context: Context): Boolean {
-            val expected = component(context).flattenToString()
+            val expected = component(context)
+            // Android may store the short form (pkg/.Class), so compare parsed components.
             return Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-                .orEmpty().split(':').any { it.equals(expected, ignoreCase = true) }
+                .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == expected }
         }
 
         /** The running service, or null when the user hasn't enabled it. */

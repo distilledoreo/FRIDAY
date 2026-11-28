@@ -12,10 +12,16 @@ internal fun Composer(
     onExitImageMode: () -> Unit = {}, onDictate: (() -> Unit)? = null, dictating: Boolean = false,
     thinking: com.localfirst.assistant.settings.ThinkingLevel? = null,
     onThinking: ((com.localfirst.assistant.settings.ThinkingLevel) -> Unit)? = null,
+    models: List<com.localfirst.assistant.client.LocalModel> = emptyList(),
+    activeModel: String? = null,
+    switchingModel: String? = null,
+    onModelSelect: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) = SharedComposer(draft, busy, editing, onDraftChange, onSend, onStop, onCancelEdit,
     onVoice, voiceActive, sendEnabled, hasAttachments = attachments.isNotEmpty(),
     attachmentContent = { if (attachments.isNotEmpty()) DraftAttachmentStrip(attachments, onRemoveAttachment) },
     editingHasAttachments = editingHasAttachments, onAttach = onAttach, imageMode = imageMode,
     imageSummary = imageSummary, onImageSettings = onImageSettings, onExitImageMode = onExitImageMode,
-    onDictate = onDictate, dictating = dictating, thinking = thinking, onThinking = onThinking, modifier = modifier)
+    onDictate = onDictate, dictating = dictating, thinking = thinking, onThinking = onThinking,
+    models = models, activeModel = activeModel, switchingModel = switchingModel, onModelSelect = onModelSelect,
+    modifier = modifier)

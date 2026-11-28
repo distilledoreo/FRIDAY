@@ -59,6 +59,10 @@ fun SharedComposer(
     dictating: Boolean = false,
     thinking: com.localfirst.assistant.settings.ThinkingLevel? = null,
     onThinking: ((com.localfirst.assistant.settings.ThinkingLevel) -> Unit)? = null,
+    models: List<com.localfirst.assistant.client.LocalModel> = emptyList(),
+    activeModel: String? = null,
+    switchingModel: String? = null,
+    onModelSelect: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = com.localfirst.assistant.ui.theme.LocalFridayPalette.current
@@ -107,6 +111,7 @@ fun SharedComposer(
         ) {
             Column {
                 val showThinking = thinking != null && onThinking != null && !editing && !imageMode
+                val showModelPicker = models.size > 1 && onModelSelect != null && !editing && !imageMode
                 if (imageMode && !editing) {
                     InputChip(shape = MaterialTheme.shapes.small,
                         selected = true, onClick = onImageSettings, enabled = !busy,
@@ -114,7 +119,12 @@ fun SharedComposer(
                         trailingIcon = { IconButton(onClick = onExitImageMode, enabled = !busy, modifier = Modifier.size(48.dp)) { Icon(Icons.Filled.Close, "Exit image mode", Modifier.size(16.dp)) } },
                         modifier = Modifier.padding(start = 14.dp, top = 8.dp),
                     )
-                } else if (showThinking) ThinkingChip(thinking!!, !busy, onThinking!!)
+                } else if (showThinking || showModelPicker) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (showModelPicker) ModelPickerChip(models, activeModel, switchingModel, !busy && switchingModel == null, onModelSelect!!)
+                        if (showThinking) ThinkingChip(thinking!!, !busy, onThinking!!)
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -188,6 +198,50 @@ fun SharedComposer(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Local model picker chip beside Thinking, allowing one-tap switching between installed local models. */
+@Composable
+private fun ModelPickerChip(
+    models: List<com.localfirst.assistant.client.LocalModel>,
+    activeModel: String?,
+    switchingModel: String?,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val current = models.firstOrNull { it.id == activeModel } ?: models.firstOrNull { it.active } ?: models.first()
+    val target = switchingModel?.let { id -> models.firstOrNull { it.id == id } }
+    val chipText = if (switchingModel != null) "Switching · ${target?.shortLabel ?: switchingModel}…" else "${current.shortLabel} ▾"
+    Box(Modifier.padding(start = 10.dp, top = 4.dp)) {
+        androidx.compose.material3.TextButton(
+            onClick = { open = true },
+            enabled = enabled,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.semantics { contentDescription = "Model: ${current.label}. Switch local model" },
+        ) {
+            Text(
+                chipText,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (switchingModel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (option in models) {
+                val selected = option.id == current.id
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(option.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(option.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    trailingIcon = { if (selected) Text("✓", color = MaterialTheme.colorScheme.primary) },
+                    onClick = { open = false; if (!selected) onSelect(option.id) },
+                )
             }
         }
     }

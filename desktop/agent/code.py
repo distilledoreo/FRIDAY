@@ -179,7 +179,8 @@ class RestoreRequest(BaseModel):
 class StartTask(BaseModel):
     model_config = ConfigDict(extra='forbid')
     project: str = Field(min_length=1, max_length=40)
-    model_choice: str = Field(default='auto', pattern='^(auto|local)$')
+    model_choice: str = Field(default='auto', pattern='^(auto|local|agy)$')
+    model_id: str | None = Field(default=None, max_length=120)
     prompt: str = Field(min_length=1, max_length=20000)
     base: str | None = Field(default=None, max_length=200)
     title: str | None = Field(default=None, max_length=200)
@@ -205,11 +206,14 @@ class Trust(BaseModel):
 
 
 class CodeProjects:
-    def __init__(self, root, pc, workspace=None, git='git', gh='gh'):
+    def __init__(self, root, pc, workspace=None, git='git', gh='gh', switcher=None, agy=None):
         self.root = Path(root) / 'code'
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.workspace = Path(workspace or os.environ.get('FRIDAY_CODE_ROOT') or Path.home() / 'FRIDAY-code')
         self.pc = pc
+        self.switcher = switcher
+        from .agy_code import AgyCodeRunner
+        self.agy = agy if agy is not None else AgyCodeRunner(self.root)
         self.git = git
         self.gh = gh
         self.repo_cache = (0.0, [])
@@ -226,6 +230,9 @@ class CodeProjects:
             columns = {r['name'] for r in db.execute('PRAGMA table_info(projects)')}
             if 'kind' not in columns: db.execute("ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'github'")
             if 'checks' not in columns: db.execute("ALTER TABLE projects ADD COLUMN checks TEXT NOT NULL DEFAULT '[]'")
+            task_columns = {r['name'] for r in db.execute('PRAGMA table_info(tasks)')}
+            if 'model_choice' not in task_columns: db.execute("ALTER TABLE tasks ADD COLUMN model_choice TEXT NOT NULL DEFAULT ''")
+            if 'model_id' not in task_columns: db.execute('ALTER TABLE tasks ADD COLUMN model_id TEXT')
         self.control = TaskControl(self)
         self.setup = ProjectSetup(self)
         self.extensions = Extensions(self)
@@ -244,6 +251,57 @@ class CodeProjects:
                       'Never claim to have executed tests. Report uncertainties and stop for the user to approve implementation. '
                       'Follow-up messages stay in planning mode until FRIDAY explicitly switches the task to coding.'}
         pc.rule_builders[PLAN_AGENT] = lambda session_id, directory: plan_ruleset(pc.settings())
+
+    def is_agy(self, task):
+        return bool(task.get('model_choice') == 'agy' or (task.get('session') or '').startswith('agy_'))
+
+    def session_record(self, task):
+        if not task.get('session'): return None
+        return self.agy.record(task['session']) if self.is_agy(task) else self.pc.record(task['session'])
+
+    def session_agent(self, task):
+        if not task.get('session'): return CODE_AGENT
+        return self.agy.agent_of(task['session']) if self.is_agy(task) else self.pc.agent_of(task['session'])
+
+    def _local_model_label(self, model_id=None):
+        if self.switcher is None: return None
+        entry = self.switcher.resolve(model_id or self.switcher.active_id)
+        if not entry: return None
+        return entry.get('short_label') or entry.get('label') or entry['id']
+
+    async def session_view(self, task):
+        if not task.get('session') or task.get('closed'): return None
+        if self.is_agy(task):
+            return await self.agy.view(task['session'])
+        session = await self.pc.view(task['session'])
+        if session and (task.get('model_choice') == 'local' or session.get('model') == 'Local Qwen'):
+            label = self._local_model_label(task.get('model_id'))
+            if label:
+                session = {**session, 'model': label}
+        return session
+
+    async def session_send(self, task, text):
+        if self.is_agy(task):
+            return await self.agy.send(task['session'], text)
+        if task.get('model_choice') == 'local' and task.get('model_id') and self.switcher is not None:
+            await self.switcher.ensure_active(task['model_id'])
+        return await self.pc.send(task['session'], text)
+
+    async def session_cancel(self, task):
+        if not task.get('session'): return None
+        return await (self.agy.cancel(task['session']) if self.is_agy(task) else self.pc.cancel(task['session']))
+
+    async def options(self, *, refresh=False):
+        local_status = self.switcher.status() if self.switcher is not None else {'models': [], 'active': None, 'switching_to': None}
+        agy_status = await self.agy.list_models(refresh=refresh)
+        return {
+            'local': {
+                'active': local_status.get('active'),
+                'switching_to': local_status.get('switching_to'),
+                'models': local_status.get('models') or [],
+            },
+            'agy': agy_status,
+        }
 
     def db(self):
         connection = sqlite3.connect(self.root / 'code.sqlite3')
@@ -467,6 +525,17 @@ class CodeProjects:
         identifier = secrets.token_hex(6)
         title = (body.title or body.prompt.strip().splitlines()[0])[:120]
         branch = f'friday/{slug(title)}-{identifier[:6]}'
+        model_choice = body.model_choice
+        model_id = (body.model_id or '').strip() or None
+        if model_choice == 'local' and self.switcher is not None:
+            if model_id:
+                found = self.switcher.resolve(model_id)
+                if not found: raise HTTPException(422, f'Unknown local model: {model_id}')
+                model_id = found['id']
+            else:
+                model_id = self.switcher.active_id
+        elif model_choice == 'agy':
+            model_id, _ = await self.agy.resolve_model(model_id)
         worktree = self.workspace / '.worktrees' / re.sub(r'[^A-Za-z0-9_.-]', '_', project['repo'])[:150] / identifier
         async with self.lock('clone:' + project['repo']):
             if parent:
@@ -496,8 +565,17 @@ class CodeProjects:
             try: await asyncio.to_thread(self.checkpoints.save, identifier, worktree, 'Before first turn')
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 first += '\nRecovery checkpoint unavailable; report this limitation: ' + str(error)[:200]
-            session = await (self.pc.create_idle if draft else self.pc.start)(Prompt(prompt=first, title=title, source='code', model_choice=body.model_choice), directory=str(worktree),
-                                          agent=PLAN_AGENT if body.mode == 'plan' else CODE_AGENT)
+            agent_name = PLAN_AGENT if body.mode == 'plan' else CODE_AGENT
+            if model_choice == 'agy':
+                agy_prompt = (first + '\n\nConstraints: Stay inside this repository worktree. Never run git push or create pull/merge requests; '
+                              'FRIDAY publishes changes only when the user explicitly requests it.')
+                session = await (self.agy.create_idle(title, str(worktree), agent_name, model_id) if draft else
+                                 self.agy.start(title, agy_prompt, str(worktree), agent_name, model_id))
+            else:
+                if model_choice == 'local' and not draft and model_id and self.switcher is not None:
+                    await self.switcher.ensure_active(model_id)
+                session = await (self.pc.create_idle if draft else self.pc.start)(Prompt(prompt=first, title=title, source='code', model_choice=model_choice), directory=str(worktree),
+                                              agent=agent_name)
         except Exception:
             # No session, no task: leave nothing behind.
             await self.run(self.git, 'worktree', 'remove', '--force', str(worktree), cwd=clone, check=False)
@@ -506,24 +584,27 @@ class CodeProjects:
         finally:
             self.starting_projects.pop(str(worktree), None)
         with self.db() as db:
-            db.execute('INSERT INTO tasks(id,project,session,title,branch,base,base_sha,worktree,created,parent,handoff,relation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO tasks(id,project,session,title,branch,base,base_sha,worktree,created,parent,handoff,relation,model_choice,model_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                        (identifier, project['id'], session['id'], title, branch, base, sha.strip(), str(worktree), time.time(),
-                        body.parent, (first + '\n\n' + handoff) if draft else '', 'fork' if inherited else 'stack' if parent else ''))
+                        body.parent, (first + '\n\n' + handoff) if draft else '', 'fork' if inherited else 'stack' if parent else '',
+                        model_choice, model_id))
             db.execute('UPDATE projects SET used=? WHERE id=?', (time.time(), project['id']))
         return self.summary(self.task(identifier))
 
     def summary(self, task):
         record = None
-        with contextlib.suppress(HTTPException): record = self.pc.record(task['session']) if task['session'] else None
+        with contextlib.suppress(HTTPException): record = self.session_record(task)
         state = 'discarded' if task['closed'] else (record or {}).get('state', 'idle')
         with self.db() as db:
             queued = db.execute("SELECT COUNT(*) FROM code_queue WHERE task=? AND state IN ('queued','dispatching')", (task['id'],)).fetchone()[0]
+        choice = task.get('model_choice') or (record or {}).get('model_choice', 'auto')
         return {'id': task['id'], 'project': task['project'], 'repo': task['repo'], 'title': task['title'], 'branch': task['branch'],
                 'kind': self.project(task['project'])['kind'],
                 'mode': 'plan' if (record or {}).get('agent') == PLAN_AGENT else 'code',
                 'parent': task.get('parent'), 'relation': task.get('relation', ''),
                 'queue_pending': queued, 'queue_paused': bool(task.get('queue_paused')),
-                'base': task['base'], 'model_choice': (record or {}).get('model_choice', 'auto'), 'state': state, 'pr_url': task['pr_url'], 'created': task['created'],
+                'base': task['base'], 'model_choice': choice, 'model_id': task.get('model_id') or (record or {}).get('model_id'),
+                'state': state, 'pr_url': task['pr_url'], 'created': task['created'],
                 'stats': json.loads(task['stats'] or '{}')}
 
     def tasks(self, project=None, limit=50):
@@ -601,7 +682,7 @@ class CodeProjects:
     async def view(self, task_id):
         from .verification import view as verification_view
         task = self.task(task_id)
-        session = await self.pc.view(task['session']) if task['session'] and not task['closed'] else None
+        session = await self.session_view(task)
         changes = await self.changes(task)
         verification = await asyncio.to_thread(verification_view, self.pc.root / 'code-verification', task['session'] or '', task['worktree'],
                                               self.project(task['project'])['checks'], environment=self.project(task['project'])['environment'], epoch=task['verification_epoch'])
@@ -635,13 +716,13 @@ class CodeProjects:
             project = self.project(task['project'])
             if project['kind'] == 'github': await self.ensure_git_identity(task['worktree'])
             if task.get('handoff'): prompt = task['handoff'] + '\n\nNew user message:\n' + prompt
-            await self.pc.send(task['session'], prompt + self.check_instructions(project))
+            await self.session_send(task, prompt + self.check_instructions(project))
             with self.db() as db: db.execute("UPDATE tasks SET handoff='' WHERE id=?", (task_id,))
         return self.summary(task)
 
     async def require_idle(self, task):
         if task['closed']: raise HTTPException(409, 'This task was discarded')
-        if await self.busy(task) or (task['session'] and (await self.pc.view(task['session']))['busy']):
+        if await self.busy(task) or (task['session'] and (await self.session_view(task))['busy']):
             raise HTTPException(409, 'Stop FRIDAY and wait for the task to finish before changing its files')
 
     async def checkpoint_files(self, task, label):
@@ -667,11 +748,14 @@ class CodeProjects:
         async with self.lock('task:' + task_id):
             task = self.task(task_id)
             await self.require_idle(task)
-            if self.pc.agent_of(task['session']) != PLAN_AGENT: raise HTTPException(409, 'This task is already in coding mode')
+            if self.session_agent(task) != PLAN_AGENT: raise HTTPException(409, 'This task is already in coding mode')
             await self.checkpoint_files(task, 'Before implementing plan')
-            with self.pc.db() as db: db.execute('UPDATE sessions SET agent=? WHERE id=?', (CODE_AGENT, task['session']))
+            if self.is_agy(task):
+                self.agy.set_agent(task['session'], CODE_AGENT)
+            else:
+                with self.pc.db() as db: db.execute('UPDATE sessions SET agent=? WHERE id=?', (CODE_AGENT, task['session']))
             try:
-                await self.pc.send(task['session'], 'The user approved implementation of the recorded plan. Inspect current files, '
+                await self.session_send(task, 'The user approved implementation of the recorded plan. Inspect current files, '
                                    'implement the plan and verify the result.' + self.check_instructions(self.project(task['project'])))
             except Exception:
                 # Dispatch may have reached OpenCode before a transport failure.
@@ -684,7 +768,7 @@ class CodeProjects:
         task = self.task(task_id)
         async with self.control.dispatch_lock:
             self.control.pause(task_id, True)
-            await self.pc.cancel(task['session'])
+            await self.session_cancel(task)
         return self.summary(self.task(task_id))
 
     async def push_branch(self, task):
@@ -710,7 +794,8 @@ class CodeProjects:
     async def busy(self, task):
         if task['session']:
             with contextlib.suppress(HTTPException):
-                if self.pc.record(task['session'])['state'] in ('busy', 'waiting'): return True
+                record = self.session_record(task)
+                if record and record['state'] in ('busy', 'waiting'): return True
         return False
 
     async def push(self, task_id):
@@ -738,7 +823,7 @@ class CodeProjects:
             # The agent's own closing summary, then where the change came from.
             summary = ''
             with contextlib.suppress(Exception):
-                view = await self.pc.view(task['session'])
+                view = await self.session_view(task)
                 texts = [item['text'] for item in view['items'] if item.get('kind') == 'text' and item.get('role') == 'assistant']
                 summary = texts[-1] if texts else ''
             description = (summary.strip()[:12000] + '\n\n---\nMade with FRIDAY from a coding task.').strip()
@@ -787,7 +872,7 @@ class CodeProjects:
         """Stops the agent, removes the worktree and deletes the local branch. A pushed branch or open PR stays on GitHub."""
         task = self.task(task_id)
         if task['session'] and await self.busy(task):
-            with contextlib.suppress(Exception): await self.pc.cancel(task['session'])
+            with contextlib.suppress(Exception): await self.session_cancel(task)
         project = self.project(task['project'])
         async with self.lock('clone:' + project['repo']):
             await self.run(self.git, 'worktree', 'remove', '--force', task['worktree'], cwd=project['path'], check=False)
@@ -801,6 +886,10 @@ def routes(app, auth, code):
     router = APIRouter(prefix='/workspace/code', dependencies=auth)
     app.router.add_event_handler('startup', code.control.start)
     app.router.add_event_handler('shutdown', code.control.stop)
+    app.router.add_event_handler('shutdown', code.agy.stop)
+
+    @router.get('/options')
+    async def options(refresh: bool = False): return await code.options(refresh=refresh)
 
     @router.get('/repos')
     async def repos(): return await code.available()

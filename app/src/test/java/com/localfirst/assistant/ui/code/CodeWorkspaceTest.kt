@@ -64,12 +64,15 @@ class CodeWorkspaceTest {
         assertEquals(digest, pc.calls.first { it.first.endsWith("/fixture/approve") }.third!!.getString("digest"))
     }
 
-    @Test fun busyTasksAcceptQueuedMessagesWithoutBypassingThePendingApproval() {
+    @Test fun busyTasksDefaultToSteerAndAcceptQueuedMessagesWithoutBypassingThePendingApproval() {
         val pc = FakePc()
         val code = CodeWorkspace(scope, pc::request)
         code.openTask("0123456789ab")
         compose.waitForIdle()
         compose.setContent { MaterialTheme { CodeTaskScreen(code.state.collectAsState().value, code) } }
+        compose.waitForIdle()
+        // Busy/waiting tasks default to "Stop & steer" rather than "Queue".
+        compose.onNodeWithText("New direction (stops this turn)").assertExists()
         compose.onNodeWithText("Queue").performClick()
         compose.onNodeWithText("Queue a follow-up").performTextInput("After this turn, add regression tests")
         capture("code-task-queue")
@@ -87,6 +90,7 @@ class CodeWorkspaceTest {
             return when {
                 path == "/workspace/code/projects" && method == "GET" -> """[{"id":"p1","repo":"octo/demo","default_branch":"main","trusted":0,"open_tasks":1}]"""
                 path == "/workspace/code/tasks" && method == "GET" -> "[$TASK]"
+                path == "/workspace/code/options" && method == "GET" -> OPTIONS
                 path == "/workspace/code/tasks" && method == "POST" ->
                     if (failStart) throw java.io.IOException("""Computer returned HTTP 409: {"detail":"Four PC tasks are already active"}""") else TASK
                 path.endsWith("/branches") -> """{"default":"main","branches":["main","develop"]}"""
@@ -116,12 +120,32 @@ class CodeWorkspaceTest {
         compose.waitForIdle()
         compose.setContent { MaterialTheme { CodeHome(code.state.collectAsState().value, code) } }
         compose.onNodeWithText("Local model").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Inkling 2 Mini · loaded").performClick()
         capture("code-home-local")
         compose.onNodeWithText("Describe a coding task").performTextInput("Try local coding")
         compose.onNodeWithContentDescription("Start task").performClick()
         compose.waitForIdle()
         val sent = pc.calls.first { it.first == "/workspace/code/tasks" && it.second == "POST" }.third!!
         assertEquals("local", sent.getString("model_choice"))
+        assertEquals("inkling-2-mini-sq-15", sent.getString("model_id"))
+    }
+
+    @Test fun antigravityPickerSendsSelectedModelAndThinkingLevel() {
+        val pc = FakePc()
+        val code = CodeWorkspace(scope, pc::request)
+        code.open()
+        compose.waitForIdle()
+        compose.setContent { MaterialTheme { CodeHome(code.state.collectAsState().value, code) } }
+        compose.onNodeWithText("Antigravity").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("XHigh").performClick()
+        compose.onNodeWithText("Describe a coding task").performTextInput("Try agy coding")
+        compose.onNodeWithContentDescription("Start task").performClick()
+        compose.waitForIdle()
+        val sent = pc.calls.first { it.first == "/workspace/code/tasks" && it.second == "POST" }.third!!
+        assertEquals("agy", sent.getString("model_choice"))
+        assertEquals("gemini-4-neon-xhigh", sent.getString("model_id"))
     }
 
     @Test fun parsesTasksViewsAndDiffs() {
@@ -207,6 +231,14 @@ class CodeWorkspaceTest {
     }
 
     private companion object {
+        const val OPTIONS = """{"local":{"active":"inkling-2-mini-sq-15","switching_to":null,"models":[
+            {"id":"qwen3.8-flash-next-swift-iq3_s","label":"Qwen3.8 Flash Next","short_label":"Qwen3.8 Flash","active":false,"switching":false},
+            {"id":"inkling-2-mini-sq-15","label":"Inkling 2 Mini (SQ-15)","short_label":"Inkling 2 Mini","active":true,"switching":false}]},
+            "agy":{"available":true,"default_model":"gemini-4-neon-high","families":[
+            {"name":"Gemini 4 Neon","levels":[
+                {"level":"Low","id":"gemini-4-neon-low","label":"Gemini 4 Neon (Low)"},
+                {"level":"High","id":"gemini-4-neon-high","label":"Gemini 4 Neon (High)"},
+                {"level":"XHigh","id":"gemini-4-neon-xhigh","label":"Gemini 4 Neon (XHigh)"}]}]}}"""
         const val TASK = """{"id":"0123456789ab","project":"p1","repo":"octo/demo","title":"Add a greeting option","branch":"friday/add-a-greeting-option-012345","base":"main","state":"busy","pr_url":null,"created":1760000000,"stats":{"files":2,"additions":5,"deletions":1,"commits":1,"uncommitted":1}}"""
         val VIEW = """{"id":"0123456789ab","project":"p1","repo":"octo/demo","title":"Add a greeting option","branch":"friday/add-a-greeting-option-012345","base":"main","state":"busy","pr_url":null,"created":1760000000,"stats":{},
             "session":{"id":"ses_1","busy":true,"state":"waiting","model":"qwen3-coder:free","items":[
