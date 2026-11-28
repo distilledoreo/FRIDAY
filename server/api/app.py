@@ -108,8 +108,11 @@ async def chat(request: Request):
         if request.headers.get("X-Assistant-Incognito") == "1":
             return JSONResponse({"primed": "ignored"})
         return JSONResponse({"primed": openings.prime(prompt_cache.stabilize(reasoning_turn(raw_body, request)))})
-    if model_switcher is not None and isinstance(raw_body, dict) and raw_body.get("model"):
-        await model_switcher.ensure_active(raw_body.get("model"))
+    if model_switcher is not None:
+        if model_switcher.switching_to:
+            raise HTTPException(503, f"Switching local model to {model_switcher.switching_to}… try again in a moment.")
+        if isinstance(raw_body, dict) and raw_body.get("model"):
+            await model_switcher.ensure_active(raw_body.get("model"))
     body = await prepare_chat(reasoning_turn(raw_body, request), request.headers.get("X-Assistant-Incognito") == "1", prompt_cache, openings)
     req = llm.build_request("POST", "/v1/chat/completions", json=body)
     try:

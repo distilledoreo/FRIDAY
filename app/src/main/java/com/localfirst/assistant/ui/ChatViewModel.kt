@@ -1264,36 +1264,87 @@ class ChatViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val obj = runCatching { JSONObject(client.request("/workspace/models")) }.getOrNull() ?: return@launch
             parseLocalModelStatus(obj)
+            val switching = _state.value.switchingModel
+            if (switching != null) {
+                pollModelSwitch(client, switching)
+            } else {
+                val active = _state.value.activeLocalModel
+                if (active != null && _state.value.error == null) syncActiveLocalModel(client, active)
+            }
+        }
+    }
+
+    private suspend fun syncActiveLocalModel(client: WorkspaceClient, active: String) {
+        val current = settingsStore.load()
+        if (current.model != active) {
+            val updated = current.copy(model = active)
+            settingsStore.save(updated)
+            withContext(Dispatchers.Main) {
+                provider = providers(updated)
+                session = newSession(_state.value.messages, _state.value.privacy)
+                _state.update { it.copy(settings = updated) }
+                onSettingsSaved(updated)
+            }
+        }
+        refreshContextCapability(client)
+    }
+
+    private fun pollModelSwitch(client: WorkspaceClient, targetId: String) {
+        modelSwitchJob?.cancel()
+        modelSwitchJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var consecutiveFailures = 0
+                while (_state.value.switchingModel != null) {
+                    delay(2500)
+                    val poll = runCatching { JSONObject(client.request("/workspace/models")) }.getOrNull()
+                    if (poll == null) {
+                        consecutiveFailures++
+                        if (consecutiveFailures >= 15) {
+                            _state.update { it.copy(switchingModel = null, error = "Lost connection while switching model. Refresh to check status.") }
+                            return@launch
+                        }
+                        continue
+                    }
+                    consecutiveFailures = 0
+                    parseLocalModelStatus(poll)
+                }
+                val active = _state.value.activeLocalModel ?: targetId
+                if (_state.value.error == null) syncActiveLocalModel(client, active)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(switchingModel = null, error = e.message ?: "Could not switch model") }
+            }
         }
     }
 
     private var modelSwitchJob: Job? = null
     fun selectLocalModel(id: String) {
         val client = workspace ?: return
+        if (id == _state.value.activeLocalModel && _state.value.switchingModel == null) return
         modelSwitchJob?.cancel()
         modelSwitchJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 _state.update { it.copy(switchingModel = id, error = null) }
                 val res = JSONObject(client.request("/workspace/models/select", "POST", JSONObject().put("model", id)))
                 parseLocalModelStatus(res)
+                var consecutiveFailures = 0
                 while (_state.value.switchingModel != null) {
-                    delay(2000)
-                    val poll = JSONObject(client.request("/workspace/models"))
+                    delay(2500)
+                    val poll = runCatching { JSONObject(client.request("/workspace/models")) }.getOrNull()
+                    if (poll == null) {
+                        consecutiveFailures++
+                        if (consecutiveFailures >= 15) {
+                            _state.update { it.copy(switchingModel = null, error = "Lost connection while switching model. Refresh to check status.") }
+                            return@launch
+                        }
+                        continue
+                    }
+                    consecutiveFailures = 0
                     parseLocalModelStatus(poll)
                 }
                 val active = _state.value.activeLocalModel ?: id
-                val current = settingsStore.load()
-                if (current.model != active) {
-                    val updated = current.copy(model = active)
-                    settingsStore.save(updated)
-                    withContext(Dispatchers.Main) {
-                        provider = providers(updated)
-                        session = newSession(_state.value.messages, _state.value.privacy)
-                        _state.update { it.copy(settings = updated) }
-                        onSettingsSaved(updated)
-                    }
-                }
-                refreshContextCapability(client)
+                if (_state.value.error == null) syncActiveLocalModel(client, active)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

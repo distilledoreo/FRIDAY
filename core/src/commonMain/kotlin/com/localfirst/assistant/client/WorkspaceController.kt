@@ -176,7 +176,41 @@ class WorkspaceController(
             )
         }
     }
+    private fun pollModelSwitch(identity: Int, targetId: String) {
+        modelSwitchJob?.cancel()
+        modelSwitchJob = scope.launch {
+            try {
+                var consecutiveFailures = 0
+                while (identity == epoch && state.value.switchingModel != null) {
+                    delay(2500)
+                    val poll = try { repository.gateway.request("/workspace/models") as? JsonObject }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                    if (poll == null) {
+                        consecutiveFailures++
+                        if (consecutiveFailures >= 15) {
+                            if (identity == epoch) mutable.update { it.copy(switchingModel = null, error = "Lost connection while switching model. Refresh to check status.") }
+                            return@launch
+                        }
+                        continue
+                    }
+                    consecutiveFailures = 0
+                    if (identity != epoch) return@launch
+                    applyModelStatus(poll)
+                }
+                if (identity == epoch && state.value.switchingModel == null && state.value.error == null) {
+                    val label = state.value.localModels.firstOrNull { it.id == state.value.activeLocalModel }?.label ?: targetId
+                    mutable.update { it.copy(notice = "Switched model to $label.") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (identity == epoch) mutable.update { it.copy(switchingModel = null, error = e.message ?: "Could not switch model") }
+            }
+        }
+    }
     fun selectLocalModel(id: String) {
+        if (id == state.value.activeLocalModel && state.value.switchingModel == null) return
         val identity = epoch
         modelSwitchJob?.cancel()
         modelSwitchJob = scope.launch {
@@ -185,13 +219,9 @@ class WorkspaceController(
                 val res = repository.gateway.request("/workspace/models/select", "POST", buildJsonObject { put("model", id) }) as? JsonObject
                 if (identity != epoch) return@launch
                 if (res != null) applyModelStatus(res)
-                while (identity == epoch && state.value.switchingModel != null) {
-                    delay(2000)
-                    val poll = repository.gateway.request("/workspace/models") as? JsonObject ?: break
-                    if (identity != epoch) return@launch
-                    applyModelStatus(poll)
-                }
-                if (identity == epoch && state.value.switchingModel == null && state.value.error == null) {
+                if (state.value.switchingModel != null) {
+                    pollModelSwitch(identity, id)
+                } else if (state.value.error == null) {
                     val label = state.value.localModels.firstOrNull { it.id == state.value.activeLocalModel }?.label ?: id
                     mutable.update { it.copy(notice = "Switched model to $label.") }
                 }
@@ -340,7 +370,10 @@ class WorkspaceController(
             catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
         if (identity == epoch) {
             mutable.update { it.copy(connected = true, models = models, model = it.model?.takeIf { m -> m in models }) }
-            if (modelStatus != null) applyModelStatus(modelStatus)
+            if (modelStatus != null) {
+                applyModelStatus(modelStatus)
+                state.value.switchingModel?.let { target -> pollModelSwitch(identity, target) }
+            }
         }
         // A reload lands on a new chat: bring back what was being typed there.
         if (identity == epoch && state.value.activeId == null && state.value.draft.isEmpty() && !state.value.incognito) {

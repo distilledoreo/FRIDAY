@@ -211,7 +211,7 @@ class ModelSwitcher:
                 self.gate.error = None
                 log.info('Model switcher: switching from %s to %s', self.active_id, target['id'])
                 await asyncio.to_thread(_atomic_copy, env_path, self.active_env)
-                await self._runner('systemctl', '--user', 'restart', self.unit, timeout=180)
+                await self._runner('systemctl', '--user', 'restart', self.unit, timeout=240)
                 await self._wait_loaded(target['id'])
                 self.active_id = target['id']
                 self._apply_active_metadata(target)
@@ -233,15 +233,16 @@ class ModelSwitcher:
                     tmp.write_bytes(previous_env)
                     os.chmod(tmp, 0o600)
                     tmp.replace(self.active_env)
-                except OSError:
-                    pass
+                    await self._runner('systemctl', '--user', 'restart', self.unit, timeout=240)
+                except Exception as rb_err:
+                    log.warning('Model switcher: rollback restart failed: %s', rb_err)
             self.gate.phase = 'chat_ready'
-            raise
         finally:
             self.switching_to = None
 
     async def _wait_loaded(self, expected_id: str) -> None:
         deadline = time.monotonic() + self.reload_timeout
+        checks = 0
         while time.monotonic() < deadline:
             try:
                 r = await self.raw_llm.get('/health', timeout=3)
@@ -253,6 +254,15 @@ class ModelSwitcher:
                             return
             except Exception:
                 pass
+            checks += 1
+            if checks % 10 == 0:
+                try:
+                    state = (await self._runner('systemctl', '--user', 'is-active', self.unit, timeout=5)).strip()
+                    if state == 'failed':
+                        raise RuntimeError(f'{self.unit} failed while loading {expected_id}')
+                except RuntimeError as unit_err:
+                    if 'failed while loading' in str(unit_err):
+                        raise
             await asyncio.sleep(1.0)
         raise RuntimeError(f'{expected_id} did not become ready within {self.reload_timeout}s')
 
