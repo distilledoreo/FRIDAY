@@ -92,6 +92,7 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
     var allEvents by remember { mutableStateOf(false) }
     var openEvent by remember { mutableStateOf<String?>(null) }
     var weatherOpen by remember { mutableStateOf(false) }
+    var addingGoal by remember { mutableStateOf(false) }
     val enabled = !busy && !brief.busy
     fun talk(text: String) { onClose(); go.talk(text) }
     LazyColumn(Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 720.dp), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -118,6 +119,98 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
             val calendar = sections.firstOrNull { it.text("kind") == "calendar" }
             val weather = sections.firstOrNull { it.text("kind") == "weather" }?.takeIf { it.text("status") == "available" }
             val events = calendar?.rows("events").orEmpty()
+            val device = deviceCalendar?.events
+            val todayEventCount = if (calendar?.text("status") == "available") events.size else (device?.size ?: 0)
+            val nowSec = PlatformSystem.currentTimeMillis() / 1000.0
+            val overdueCount = data.followups.count { val due = it.number("due"); due.isFinite() && due <= nowSec }
+            val activeGoalCount = data.goals.count { it.text("status") == "active" }
+            val attention = data.agentTasks.filter { it.text("status") in FRIDAY_NEEDS_YOU }
+            val working = data.agentTasks.filter { it.text("status") in FRIDAY_WORKING }
+
+            // Status / notice banner for immediate feedback on dashboard actions.
+            val banner = brief.error ?: brief.notice
+            if (!banner.isNullOrBlank()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (brief.error != null) MaterialTheme.colorScheme.errorContainer else accent.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            banner,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (brief.error != null) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+
+            // At-a-glance summary strip + 1-tap quick actions.
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DashStatTile("Needs OK", "${data.nudges.size + attention.size}", highlight = (data.nudges.size + attention.size) > 0, accent = accent, modifier = Modifier.weight(1f))
+                        DashStatTile("Events", "$todayEventCount", highlight = false, accent = accent, modifier = Modifier.weight(1f))
+                        DashStatTile(if (overdueCount > 0) "Past due" else "Follow-ups", "${if (overdueCount > 0) overdueCount else data.followups.size}", highlight = overdueCount > 0, accent = if (overdueCount > 0) MaterialTheme.colorScheme.error else accent, modifier = Modifier.weight(1f))
+                        DashStatTile("Watchers", "$activeGoalCount", highlight = false, accent = accent, modifier = Modifier.weight(1f))
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DashPill("Interactive brief", primary = true, enabled = !busy) {
+                            talk("Give me an interactive GenUI daily brief dashboard combining today's schedule, weather, follow-ups, and active goals.")
+                        }
+                        DashPill("Plan my day", enabled = !busy) { onClose(); go.planDay() }
+                        DashPill("Triage inbox", enabled = !busy) { talk("Check my unread emails and summarize anything urgent with drafted replies.") }
+                        DashPill("Watch topic", enabled = enabled) { addingGoal = true }
+                        DashPill("Check signals", enabled = enabled) { actions.evaluateProactive(scope) }
+                    }
+                }
+            }
+
+            // Priority inbox: Proactive nudges needing 1-tap approval right at the top.
+            if (data.nudges.isNotEmpty()) item { DashCard {
+                Row(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SparkleGlyph(); Spacer(Modifier.width(12.dp))
+                    Text("Proactive · Needs your OK", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text("${data.nudges.size}", style = MaterialTheme.typography.labelLarge, color = accent)
+                }
+                data.nudges.take(6).forEach { nudge ->
+                    val nid = nudge.text("id")
+                    val action = nudge["proposed_action"] as? JsonObject
+                    val actionLabel = action?.text("label")?.ifBlank { "Approve" } ?: "Approve"
+                    val isHigh = nudge.text("priority") == "high"
+                    Column(Modifier.fillMaxWidth().padding(start = 50.dp, end = 16.dp, top = 6.dp, bottom = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (isHigh) Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
+                            Text(nudge.text("title"), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        nudge.text("summary").takeIf { it.isNotBlank() }?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DashPill(actionLabel, primary = true, enabled = enabled) {
+                                actions.approveNudge(nid) { approved ->
+                                    val actObj = approved["proposed_action"] as? JsonObject ?: action
+                                    when (actObj?.text("type")) {
+                                        "open_activity" -> { onClose(); go.openFriday(actObj.text("task_id").takeIf { it.isNotBlank() }) }
+                                        else -> {
+                                            val prompt = actObj?.text("prompt").orEmpty().ifBlank { "Help me with: ${nudge.text("title")}" }
+                                            talk(prompt)
+                                        }
+                                    }
+                                }
+                            }
+                            DashPill("Snooze 2h", enabled = enabled) { actions.snoozeNudge(nid, 2) }
+                            DashPill("Dismiss", enabled = enabled) { actions.dismissNudge(nid) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            } }
+
             item { DashCard {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(LineIcons.Calendar, null, Modifier.size(22.dp), tint = accent)
@@ -132,7 +225,6 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
                 }
                 if (weatherOpen) weather?.let { source -> WeatherDetail(source) { runCatching { uri.openUri(BriefTimes.forecastPage(source)) } } }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
-                val device = deviceCalendar?.events
                 when {
                     calendar?.text("status") != "available" && device != null -> {
                         if (device.isEmpty()) DashMessage("Nothing on your calendar today.")
@@ -183,47 +275,16 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
                 Spacer(Modifier.height(4.dp))
             } }
             val suggestions = if (!shown("situations")) emptyList() else data.proposals.filter { dashboardProposalKinds(level, it.text("kind")) && it.text("kind") != "followup" }.take(level.suggestionLimit)
-            if (data.nudges.isNotEmpty()) item { DashCard {
-                Row(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SparkleGlyph(); Spacer(Modifier.width(12.dp))
-                    Text("Proactive · Needs your OK", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Text("${data.nudges.size}", style = MaterialTheme.typography.labelLarge, color = accent)
-                }
-                data.nudges.take(6).forEach { nudge ->
-                    val nid = nudge.text("id")
-                    val action = nudge["proposed_action"] as? JsonObject
-                    val actionLabel = action?.text("label")?.ifBlank { "Approve" } ?: "Approve"
-                    Column(Modifier.fillMaxWidth().padding(start = 50.dp, end = 16.dp, top = 6.dp, bottom = 8.dp)) {
-                        Text(nudge.text("title"), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        nudge.text("summary").takeIf { it.isNotBlank() }?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DashPill(actionLabel, primary = true, enabled = enabled) {
-                                actions.approveNudge(nid) { approved ->
-                                    val actObj = approved["proposed_action"] as? JsonObject ?: action
-                                    when (actObj?.text("type")) {
-                                        "open_activity" -> { onClose(); go.openFriday(actObj.text("task_id").takeIf { it.isNotBlank() }) }
-                                        else -> {
-                                            val prompt = actObj?.text("prompt").orEmpty().ifBlank { "Help me with: ${nudge.text("title")}" }
-                                            talk(prompt)
-                                        }
-                                    }
-                                }
-                            }
-                            DashPill("Snooze 2h", enabled = enabled) { actions.snoozeNudge(nid, 2) }
-                            DashPill("Dismiss", enabled = enabled) { actions.dismissNudge(nid) }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-            } }
             item { DashCard {
                 var newGoal by remember { mutableStateOf("") }
+                var newQuery by remember { mutableStateOf("") }
+                var newKind by remember { mutableStateOf("watch") }
+                var newCadence by remember { mutableStateOf(240) }
                 Row(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     SparkleGlyph(); Spacer(Modifier.width(12.dp))
                     Text("Goals & Watchers", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { actions.evaluateProactive(scope) }, enabled = enabled) { Text("Check now") }
+                    TextButton(onClick = { addingGoal = !addingGoal }, enabled = enabled) { Text(if (addingGoal) "Close" else "+ New") }
+                    TextButton(onClick = { actions.evaluateProactive(scope) }, enabled = enabled) { Text("Check") }
                 }
                 data.signals?.let { sig ->
                     FlowRow(
@@ -259,38 +320,70 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
                         }
                     }
                 }
-                if (data.goals.isEmpty()) {
-                    Text("Add an ongoing goal for FRIDAY to watch and draft check-ins.", Modifier.padding(start = 50.dp, end = 16.dp, top = 2.dp, bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = muted)
+                if (addingGoal) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf("watch" to "Web watch", "general" to "Goal", "coding" to "Coding", "calendar" to "Calendar").forEach { (k, lbl) ->
+                                FilterChip(selected = newKind == k, onClick = { newKind = k }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
+                            }
+                        }
+                        OutlinedTextField(
+                            value = newGoal,
+                            onValueChange = { newGoal = it.take(200) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("What should FRIDAY watch?") },
+                            placeholder = { Text(if (newKind == "watch") "Track Tokyo flight deals under $900" else "Keep PR #42 moving") },
+                        )
+                        if (newKind == "watch") {
+                            OutlinedTextField(
+                                value = newQuery,
+                                onValueChange = { newQuery = it.take(300) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("Web search query (SearXNG)") },
+                                placeholder = { Text("SFO to NRT nonstop flight deals") },
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(60 to "1h", 240 to "4h", 1440 to "Daily").forEach { (mins, lbl) ->
+                                    FilterChip(selected = newCadence == mins, onClick = { newCadence = mins }, label = { Text(lbl, style = MaterialTheme.typography.labelSmall) })
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    if (newGoal.isNotBlank()) {
+                                        val q = if (newKind == "watch") newQuery.ifBlank { newGoal }.trim() else ""
+                                        actions.addGoal(newGoal.trim(), kind = newKind, checkQuery = q, cadenceMinutes = newCadence, scope = scope)
+                                        newGoal = ""; newQuery = ""; addingGoal = false
+                                    }
+                                },
+                                enabled = enabled && newGoal.isNotBlank(),
+                            ) { Text("Save") }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+                }
+                if (data.goals.isEmpty() && !addingGoal) {
+                    Text("No active watchers yet. Tap + New to track prices, topics, or ongoing goals.", Modifier.padding(start = 50.dp, end = 16.dp, top = 2.dp, bottom = 10.dp), style = MaterialTheme.typography.bodySmall, color = muted)
                 }
                 data.goals.take(6).forEach { goal ->
                     val gid = goal.text("id")
                     val active = goal.text("status") == "active"
-                    Row(Modifier.fillMaxWidth().padding(start = 50.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+                    val gKind = goal.text("kind").ifBlank { "general" }
+                    val cadence = goal.number("cadence_minutes").takeIf { it.isFinite() }?.toInt() ?: 240
+                    val cadenceLabel = when { cadence >= 1440 -> "${cadence / 1440}d"; cadence >= 60 -> "${cadence / 60}h"; else -> "${cadence}m" }
+                    Row(Modifier.fillMaxWidth().padding(start = 50.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).clickable(enabled = !busy) { talk("Check on my goal \"${goal.text("title")}\" and summarize what's new.") }) {
                             Text(goal.text("title"), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${if (active) "Active" else "Paused"} · every ${goal.number("cadence_minutes").takeIf { it.isFinite() }?.toInt() ?: 240}m", style = MaterialTheme.typography.labelSmall, color = muted)
+                            Text("${gKind.replaceFirstChar(Char::uppercase)} · ${if (active) "Active" else "Paused"} · every $cadenceLabel", style = MaterialTheme.typography.labelSmall, color = muted)
                         }
                         TextButton(onClick = { actions.setGoalStatus(gid, if (active) "paused" else "active", scope) }, enabled = enabled) { Text(if (active) "Pause" else "Resume") }
                         TextButton(onClick = { actions.deleteGoal(gid, scope) }, enabled = enabled) { Text("Remove") }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = newGoal,
-                        onValueChange = { newGoal = it.take(200) },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        placeholder = { Text("Watch flight prices, track PR…") },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = {
-                            if (newGoal.isNotBlank() && enabled) { actions.addGoal(newGoal.trim(), scope = scope); newGoal = "" }
-                        }),
-                    )
-                    TextButton(
-                        onClick = { if (newGoal.isNotBlank()) { actions.addGoal(newGoal.trim(), scope = scope); newGoal = "" } },
-                        enabled = enabled && newGoal.isNotBlank(),
-                    ) { Text("Add") }
-                }
+                Spacer(Modifier.height(6.dp))
             } }
             if (suggestions.isNotEmpty()) item { DashCard {
                 Row(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -310,8 +403,6 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
                 }
                 Spacer(Modifier.height(8.dp))
             } }
-            val attention = data.agentTasks.filter { it.text("status") in FRIDAY_NEEDS_YOU }
-            val working = data.agentTasks.filter { it.text("status") in FRIDAY_WORKING }
             item { DashCard {
                 Row(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(LineIcons.Friday, null, Modifier.size(20.dp), tint = accent); Spacer(Modifier.width(14.dp))
@@ -332,6 +423,20 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
                 }
                 AskFriday(enabled = !busy) { request -> onClose(); go.askFriday(request) }
             } }
+        }
+    }
+}
+
+@Composable
+private fun DashStatTile(label: String, value: String, highlight: Boolean, accent: Color, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = if (highlight) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(value, style = MaterialTheme.typography.titleMedium, color = if (highlight) accent else MaterialTheme.colorScheme.onSurface)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

@@ -1471,11 +1471,11 @@ class ChatViewModel(
         workspace?.request("/workspace/agent/briefing/proposals/$id/dismiss","POST")?:error("Computer unavailable")
         _state.update { it.copy(dashboard=it.dashboard.copy(proposals=it.dashboard.proposals.filterNot { row->row.optString("id")==id })) };"Suggestion dismissed."
     }
-    fun addProactiveGoal(title:String, description:String="", kind:String="general", cadenceMinutes:Int=240, scope:String=_state.value.projectId.orEmpty()) = workspaceAction {
+    fun addProactiveGoal(title:String, description:String="", kind:String="general", checkQuery:String="", cadenceMinutes:Int=240, scope:String=_state.value.projectId.orEmpty()) = workspaceAction {
         val client = workspace ?: error("Computer unavailable")
         client.request("/workspace/agent/proactive/goals", "POST", JSONObject()
             .put("title", title.trim()).put("description", description.trim()).put("kind", kind)
-            .put("cadence_minutes", cadenceMinutes).put("scope", scope))
+            .put("check_query", checkQuery.trim()).put("cadence_minutes", cadenceMinutes).put("scope", scope))
         val goals = jsonRows(JSONObject(client.request("/workspace/agent/proactive/goals?scope=${Uri.encode(scope)}")).getJSONArray("items"))
         _state.update { it.copy(dashboard = it.dashboard.copy(goals = goals)) }
         "Goal saved."

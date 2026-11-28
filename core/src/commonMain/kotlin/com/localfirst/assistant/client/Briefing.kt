@@ -38,7 +38,7 @@ interface DashboardActions {
     fun deleteFollowup(id: String, scope: String): Job?
     fun snoozeFollowup(id: String, due: String, scope: String): Job?
     fun dismissProposal(id: String, scope: String): Job?
-    fun addGoal(title: String, description: String = "", kind: String = "general", cadenceMinutes: Int = 240, scope: String = ""): Job? = null
+    fun addGoal(title: String, description: String = "", kind: String = "general", checkQuery: String = "", cadenceMinutes: Int = 240, scope: String = ""): Job? = null
     fun setGoalStatus(id: String, status: String, scope: String = ""): Job? = null
     fun deleteGoal(id: String, scope: String = ""): Job? = null
     fun evaluateProactive(scope: String = ""): Job? = null
@@ -139,11 +139,11 @@ class BriefingController(private val gateway: WorkspaceGateway, private val scop
         gateway.request("/workspace/agent/briefing/proposals/$id/dismiss", "POST")
         dashboardState.update { it.copy(proposals = it.proposals.filterNot { row -> row.string("id") == id }) }
     }
-    override fun addGoal(title: String, description: String, kind: String, cadenceMinutes: Int, scope: String) = act("Goal saved.") {
+    override fun addGoal(title: String, description: String, kind: String, checkQuery: String, cadenceMinutes: Int, scope: String) = act("Goal saved.") {
         require(title.isNotBlank() && title.length <= 200) { "Write a goal title up to 200 characters." }
         gateway.request("/workspace/agent/proactive/goals", "POST", buildJsonObject {
             put("title", title.trim()); put("description", description.trim()); put("kind", kind)
-            put("cadence_minutes", cadenceMinutes); put("scope", scope)
+            put("check_query", checkQuery.trim()); put("cadence_minutes", cadenceMinutes); put("scope", scope)
         })
         val goals = (gateway.request(scoped("/workspace/agent/proactive/goals", scope)) as? JsonObject)?.get("items")?.rows().orEmpty()
         dashboardState.update { it.copy(goals = goals) }

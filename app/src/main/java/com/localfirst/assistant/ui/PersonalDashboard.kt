@@ -74,7 +74,7 @@ internal class NativeDashboardActions(private val vm: ChatViewModel) : Dashboard
     override fun deleteFollowup(id: String, scope: String) = vm.changeFollowup(id, delete = true)
     override fun snoozeFollowup(id: String, due: String, scope: String) = vm.snoozeFollowup(id, due)
     override fun dismissProposal(id: String, scope: String) = vm.dismissDashboardProposal(id)
-    override fun addGoal(title: String, description: String, kind: String, cadenceMinutes: Int, scope: String) = vm.addProactiveGoal(title, description, kind, cadenceMinutes, scope)
+    override fun addGoal(title: String, description: String, kind: String, checkQuery: String, cadenceMinutes: Int, scope: String) = vm.addProactiveGoal(title, description, kind, checkQuery, cadenceMinutes, scope)
     override fun setGoalStatus(id: String, status: String, scope: String) = vm.setProactiveGoalStatus(id, status, scope)
     override fun deleteGoal(id: String, scope: String) = vm.deleteProactiveGoal(id)
     override fun evaluateProactive(scope: String) = vm.evaluateProactive(scope)
