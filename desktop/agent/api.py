@@ -77,6 +77,9 @@ def install(app, auth, root, engine=None, unavailable_detail=None, poll_seconds=
     from .briefing import Briefing, routes as briefing_routes
     briefing=Briefing(root,accounts)
     briefing_routes(router,briefing)
+    from .proactive import ProactiveEngine, routes as proactive_routes
+    proactive = ProactiveEngine(root, briefing=briefing, approvals=store)
+    proactive_routes(router, proactive)
     from .grounding import install as install_grounding
     from .public_web import read as public_reader
     grounding=install_grounding(app,auth,grounding_search,grounding_reader or public_reader)

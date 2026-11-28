@@ -59,11 +59,16 @@ class WakeWordService : Service() {
     private var generation = 0
     /** The phone is on and unlocked: someone is using it and can summon FRIDAY with a button. */
     private val inUse = MutableStateFlow(false)
+    /** Power saver or low battery while unplugged: pause wake-word mic to protect battery life. */
+    private val powerConstrained = MutableStateFlow(false)
     private val pocket = Pocket()
     /** One read of six 80 ms frames. */
     private val batch = ShortArray(WakeWordDetector.FRAME * 6)
     private val screen = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { inUse.value = phoneInUse() }
+        override fun onReceive(context: Context, intent: Intent) {
+            inUse.value = phoneInUse()
+            powerConstrained.value = isPowerConstrained()
+        }
     }
 
     override fun onCreate() {
@@ -83,8 +88,12 @@ class WakeWordService : Service() {
         ServiceCompat.startForeground(this, 903, buildNotification(), if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
         active.value = true
         inUse.value = phoneInUse()
+        powerConstrained.value = isPowerConstrained()
         ContextCompat.registerReceiver(this, screen, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_BATTERY_LOW); addAction(Intent.ACTION_BATTERY_OKAY)
+            addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         scope.launch { listen() }
         return START_STICKY
@@ -103,7 +112,9 @@ class WakeWordService : Service() {
         val detector = runCatching {
             WakeWordDetector(model("melspectrogram.onnx"), model("embedding_model.onnx"), model("hey_friday.onnx"))
         }.getOrElse { withContext(Dispatchers.Main) { stopSelf() }; return }
-        val blocked = combine(inUse, VoiceForegroundService.active, pocket.covered) { using, voice, covered -> using || voice || covered }
+        val blocked = combine(inUse, VoiceForegroundService.active, pocket.covered, powerConstrained) { using, voice, covered, lowPower ->
+            using || voice || covered || lowPower
+        }
         try {
             var resumeAt = 0L
             while (scope.isActive) {
@@ -132,8 +143,17 @@ class WakeWordService : Service() {
     private fun phoneInUse(): Boolean =
         getSystemService(PowerManager::class.java).isInteractive && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    /** Something that should close the mic: the phone in use, a voice chat, a covered sensor or quiet hours. */
-    private fun paused() = inUse.value || VoiceForegroundService.active.value || pocket.covered.value || WakeQuietHours.remaining(this) > 0
+    private fun isPowerConstrained(): Boolean {
+        val power = getSystemService(PowerManager::class.java)
+        if (power?.isPowerSaveMode == true) return true
+        val bm = getSystemService(android.os.BatteryManager::class.java)
+        val capacity = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        val charging = bm?.isCharging == true
+        return !charging && capacity in 1..15
+    }
+
+    /** Something that should close the mic: the phone in use, a voice chat, a covered sensor, low power or quiet hours. */
+    private fun paused() = inUse.value || VoiceForegroundService.active.value || pocket.covered.value || powerConstrained.value || WakeQuietHours.remaining(this) > 0
 
     /**
      * The proximity sensor, covered in a pocket or face down on a table. Android's default proximity sensor wakes the

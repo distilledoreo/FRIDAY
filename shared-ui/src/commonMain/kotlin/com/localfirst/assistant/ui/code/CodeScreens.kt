@@ -452,8 +452,9 @@ fun CodeTaskScreen(state: CodeState, code: CodeWorkspace) {
     val id = state.taskId ?: return
     val view = state.view?.takeIf { it.task.id == id }
     val task = view?.task ?: state.tasks.firstOrNull { it.id == id }
-    val active = view == null || view.busy || view.waiting || (!view.queue.paused && view.queue.messages.any { it.state in setOf("queued", "dispatching") })
-    FridayVisibleEffect(id, active) { while (true) { delay(if (active) 2000 else 20000); code.refreshTask() } }
+    val active = (view == null && state.error == null) || view?.busy == true || view?.waiting == true ||
+        (view != null && !view.queue.paused && view.queue.messages.any { it.state in setOf("queued", "dispatching") })
+    FridayVisibleEffect(id, active) { if (active) while (true) { delay(2000); code.refreshTask() } }
     var tab by rememberSaveable(id) { mutableIntStateOf(0) }
     var proposing by remember { mutableStateOf(false) }
     var discarding by remember { mutableStateOf(false) }

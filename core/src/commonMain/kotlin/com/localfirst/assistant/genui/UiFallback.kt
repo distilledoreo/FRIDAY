@@ -93,6 +93,53 @@ object UiFallback {
             "countdown" -> listOf("${e.string("label") ?: "Countdown"} to ${e.string("to").orEmpty()}")
             "video" -> listOfNotNull(e.string("url")?.let { "[${e.string("title") ?: "Video"}]($it)" })
             "avatar" -> listOfNotNull(e.string("name"))
+            "compare" -> listOf(buildString {
+                e.string("title")?.let { appendLine("### $it") }
+                rows(e.props["items"]).filterIsInstance<Map<*, *>>().forEach { item ->
+                    val head = listOfNotNull(value(item["title"]).takeIf { it.isNotBlank() }?.let { "**$it**" }, value(item["badge"]).takeIf { it.isNotBlank() }, value(item["price"]).takeIf { it.isNotBlank() }).joinToString(" · ")
+                    if (head.isNotBlank()) appendLine("- $head")
+                    rows(item["pros"]).takeIf { it.isNotEmpty() }?.let { appendLine("  - Pros: ${it.joinToString(", ", transform = ::value)}") }
+                    rows(item["cons"]).takeIf { it.isNotEmpty() }?.let { appendLine("  - Cons: ${it.joinToString(", ", transform = ::value)}") }
+                }
+            }.trim())
+            "kanban" -> listOf(buildString {
+                e.string("title")?.let { appendLine("### $it") }
+                rows(e.props["columns"]).filterIsInstance<Map<*, *>>().forEach { col ->
+                    appendLine("**${value(col["title"])}**")
+                    rows(col["items"]).filterIsInstance<Map<*, *>>().forEach { item ->
+                        appendLine("- ${value(item["title"])}" + value(item["subtitle"]).takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty())
+                    }
+                }
+            }.trim())
+            "flashcard" -> listOf(buildString {
+                e.string("title")?.let { appendLine("### $it") }
+                rows(e.props["cards"]).filterIsInstance<Map<*, *>>().forEachIndexed { i, c ->
+                    appendLine("${i + 1}. **${value(c["front"])}** — ${value(c["back"])}")
+                }
+            }.trim())
+            "quiz" -> listOf(buildString {
+                e.string("title")?.let { appendLine("### $it") }
+                rows(e.props["questions"]).filterIsInstance<Map<*, *>>().forEachIndexed { i, q ->
+                    appendLine("${i + 1}. ${value(q["question"])} (${rows(q["options"]).joinToString(" / ", transform = ::value)})")
+                }
+            }.trim())
+            "diff" -> listOf(buildString {
+                e.string("title")?.let { appendLine("**$it**") }
+                appendLine("```diff")
+                e.string("before").orEmpty().lines().forEach { appendLine("- $it") }
+                e.string("after").orEmpty().lines().forEach { appendLine("+ $it") }
+                append("```")
+            })
+            "accordion" -> listOf(rows(e.props["items"]).filterIsInstance<Map<*, *>>().joinToString("\n\n") { item ->
+                "**${value(item["title"])}**\n${value(item["content"])}"
+            }.ifBlank { blocks(kids).joinToString("\n\n") })
+            "choices" -> listOf(buildString {
+                e.string("prompt")?.let { appendLine(it) }
+                rows(e.props["options"]).forEach { opt ->
+                    val label = if (opt is Map<*, *>) value(opt["label"] ?: opt["value"]) else value(opt)
+                    if (label.isNotBlank()) appendLine("- $label")
+                }
+            }.trim())
             else -> blocks(kids).let { if (e.type in setOf("row", "tr")) listOf(it.joinToString(" · ")) else it }
         }
     }

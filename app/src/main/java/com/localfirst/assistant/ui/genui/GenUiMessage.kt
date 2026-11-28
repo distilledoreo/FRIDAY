@@ -5,11 +5,20 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,11 +80,25 @@ internal fun GenUiMessage(index: Int, text: String, streaming: Boolean, host: Ge
         )
     }
     val nodes = result?.nodes
+    var expanded by remember(host.conversation, index) { mutableStateOf(false) }
+    val expandable = remember(nodes) {
+        nodes != null && nodes.any { hasExpandableNode(it) }
+    }
     if (nodes == null) {
         // The first compile takes milliseconds; until then the text reads as Markdown.
         NativeResponseContent(remember(text) { UiFallback.markdown(text, complete = !streaming) })
     } else {
         GenUiContent(nodes, genContext)
+        if (!streaming && expandable) {
+            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Expand full screen",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { expanded = true }.padding(vertical = 2.dp),
+                )
+            }
+        }
         // ChatGPT drops failing parts silently; FRIDAY says so, with the reasons a tap away.
         val problems = result?.diagnostics.orEmpty().filter { it.code in VISIBLE_PROBLEMS }
         if (!streaming && problems.isNotEmpty()) {
@@ -90,8 +113,29 @@ internal fun GenUiMessage(index: Int, text: String, streaming: Boolean, host: Ge
                 if (open) problems.take(8).forEach { Text("• ${it.message}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
+        if (expanded) {
+            Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column(Modifier.fillMaxSize().padding(16.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Interactive view", style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { expanded = false }) { Text("Done") }
+                        }
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                            GenUiContent(nodes, genContext)
+                        }
+                    }
+                }
+            }
+        }
     }
     entity?.let { EntityDetails(it, act) { entity = null } }
 }
 
+private fun hasExpandableNode(node: com.localfirst.assistant.genui.UiNode): Boolean = when (node) {
+    is com.localfirst.assistant.genui.UiElement -> node.type in EXPANDABLE_TYPES || node.children.any(::hasExpandableNode)
+    else -> false
+}
+
+private val EXPANDABLE_TYPES = setOf("compare", "kanban", "chart", "table", "diff", "quiz", "flashcard", "grid")
 private val VISIBLE_PROBLEMS = setOf("runtime_error", "watchdog", "unknown_component", "parse_failed", "object_as_child", "render_loop")

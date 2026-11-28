@@ -249,6 +249,47 @@ class TaskPollService : JobService() {
                         prefs.edit().putLong(key, System.currentTimeMillis()).apply(); sent++
                     }
                     prefs.all.filter { (key, value) -> key.startsWith("brief-") && value is Long && value < System.currentTimeMillis() - 30L * 86400000L }.keys.forEach { prefs.edit().remove(it).apply() }
+                    runCatching {
+                        val proactive = JSONObject(client.request("/workspace/agent/proactive/evaluate", "POST", JSONObject().put("scope", "")))
+                        if (proactive.optBoolean("notify", true)) {
+                            val nudges = proactive.optJSONArray("items") ?: JSONArray()
+                            for (i in 0 until nudges.length()) {
+                                val nudge = nudges.optJSONObject(i) ?: continue
+                                val nid = nudge.optString("id")
+                                if (nid.isBlank() || sent >= 5) continue
+                                val key = "nudge-$nid"
+                                if (prefs.contains(key)) continue
+                                val notifId = key.hashCode()
+                                val open = PendingIntent.getActivity(this@TaskPollService, notifId,
+                                    Intent(this@TaskPollService, MainActivity::class.java).setAction("com.localfirst.assistant.BRIEF"),
+                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                                val snooze = PendingIntent.getBroadcast(this@TaskPollService, notifId + 1,
+                                    Intent(this@TaskPollService, ProactiveActionReceiver::class.java)
+                                        .setAction(ProactiveActionReceiver.ACTION_SNOOZE)
+                                        .putExtra(ProactiveActionReceiver.EXTRA_NUDGE_ID, nid)
+                                        .putExtra(ProactiveActionReceiver.EXTRA_NOTIFICATION_ID, notifId),
+                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                                val dismiss = PendingIntent.getBroadcast(this@TaskPollService, notifId + 2,
+                                    Intent(this@TaskPollService, ProactiveActionReceiver::class.java)
+                                        .setAction(ProactiveActionReceiver.ACTION_DISMISS)
+                                        .putExtra(ProactiveActionReceiver.EXTRA_NUDGE_ID, nid)
+                                        .putExtra(ProactiveActionReceiver.EXTRA_NOTIFICATION_ID, notifId),
+                                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                                val notification = NotificationCompat.Builder(this@TaskPollService, TaskNotifications.CHANNEL)
+                                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                                    .setContentTitle(nudge.optString("title").ifBlank { "FRIDAY suggestion" }.take(80))
+                                    .setContentText(nudge.optString("summary").ifBlank { "Open FRIDAY to review and approve." }.take(180))
+                                    .setContentIntent(open)
+                                    .addAction(0, "Review", open)
+                                    .addAction(0, "Snooze 2h", snooze)
+                                    .addAction(0, "Dismiss", dismiss)
+                                    .setAutoCancel(true).build()
+                                manager.notify(notifId, notification)
+                                prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+                                sent++
+                            }
+                        }
+                    }
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* Offline: leave seen state untouched and retry at the next scheduled poll. */ }

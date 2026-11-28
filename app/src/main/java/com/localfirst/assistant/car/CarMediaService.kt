@@ -44,7 +44,7 @@ class CarMediaService : MediaBrowserServiceCompat() {
             setSessionActivity(PendingIntent.getActivity(this@CarMediaService, 70,
                 Intent(this@CarMediaService, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             setCallback(CarMediaControls(
-                allowed = { chat.state.value.settings.androidAuto && clients.allowsUid(currentControllerInfo.uid) },
+                allowed = { chat.state.value.settings.androidAuto && currentControllerInfo?.uid?.let(clients::allowsUid) == true },
                 play = { ownsVoiceSession = true; chat.startCarVoice() },
                 talk = {
                     ownsVoiceSession = true
@@ -61,6 +61,7 @@ class CarMediaService : MediaBrowserServiceCompat() {
         }
         sessionToken = session.sessionToken
         scope.launch {
+            var lastEnabled: Boolean? = null
             combine(chat.state, chat.voiceState) { state, voice ->
                 CarMediaSnapshot(state.settings.androidAuto, voice.takeIf { chat.carVoiceActive }?.let {
                     // Partial speech, audio levels, and chat content never enter media metadata.
@@ -72,7 +73,10 @@ class CarMediaService : MediaBrowserServiceCompat() {
                 session.setPlaybackState(carMediaPlayback(snapshot.voice, snapshot.error, snapshot.enabled))
                 session.setMetadata(carMediaMetadata(if (snapshot.enabled)
                     carVoiceStatus(snapshot.voice, snapshot.error) else "Android Auto is off in FRIDAY settings"))
-                notifyChildrenChanged(ROOT)
+                if (lastEnabled != snapshot.enabled) {
+                    lastEnabled = snapshot.enabled
+                    notifyChildrenChanged(ROOT)
+                }
             }
         }
     }

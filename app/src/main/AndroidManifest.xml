@@ -131,13 +131,24 @@
         <!-- Only for media-session access (now_playing, direct player control). -->
         <service
             android:name=".phone.MediaListenerService"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".voice.WakeWordBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".workspace.ProactiveActionReceiver"
+            android:exported="false" />
 
         <!-- Screen-control service is inert unless the user explicitly enables it in Android Settings. -->
         <service

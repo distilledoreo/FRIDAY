@@ -24,7 +24,10 @@ import org.json.JSONObject
 internal class GenUiImageService(context: Context, private val settings: () -> ServerSettings) : GenUiImages {
     private val dir = File(context.cacheDir, "genui-images").apply { mkdirs() }
     private val searches = LruCache<String, List<ImageHit>>(200)
-    private val bitmaps = LruCache<String, ImageBitmap>(24)
+    private val bitmaps = object : LruCache<String, ImageBitmap>(32 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+    }
     private val gate = Semaphore(4)
 
     private fun key(text: String) = MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -46,7 +49,8 @@ internal class GenUiImageService(context: Context, private val settings: () -> S
             val results = JSONObject(body).getJSONArray("results")
             (0 until results.length()).map { i ->
                 val r = results.getJSONObject(i)
-                ImageHit(r.optString("image"), r.optString("thumbnail"), r.optString("title"), r.optString("source"))
+                fun str(k: String) = if (r.isNull(k)) "" else r.optString(k)
+                ImageHit(str("image"), str("thumbnail"), str("title"), str("source"))
             }.filter { it.image.startsWith("https://") }
         }.getOrDefault(emptyList())
         searches.put(normalized, hits)
@@ -64,11 +68,19 @@ internal class GenUiImageService(context: Context, private val settings: () -> S
                 gate.withPermit { desktopRequest(s.searchBaseUrl, s.searchApiKey, "GET", "/image?url=" + URLEncoder.encode(url, "UTF-8"), timeoutMs = 30_000) }
             }.getOrElse { return@withContext null }
             if (code != 200 || bytes.isEmpty()) return@withContext null
-            file.writeBytes(bytes)
+            val tmp = File(dir, "${file.name}.${System.nanoTime()}.tmp")
+            runCatching {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(file)) tmp.copyTo(file, overwrite = true)
+            }.also { tmp.delete() }
             prune()
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            file.delete()
+            return@withContext null
+        }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxEdge) sample *= 2
         BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()?.also { bitmaps.put(memoryKey, it) }

@@ -126,6 +126,7 @@ internal object GenUiRegistry {
         registerLayout()
         registerInputs()
         registerData()
+        registerInteractive()
         registerMedia()
         rawRenderers["AppBlock"] = { AppBlockView(it) }
     }

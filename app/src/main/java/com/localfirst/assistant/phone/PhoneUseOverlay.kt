@@ -150,8 +150,10 @@ internal class PhoneUseOverlay(private val service: AccessibilityService) {
     }
 
     private fun clearTouchMark() {
-        touchMark?.let { mark -> mark.animate().cancel(); runCatching { windows.removeView(mark) } }
+        val mark = touchMark ?: return
         touchMark = null
+        mark.animate().cancel()
+        runCatching { windows.removeView(mark) }
     }
 
     private fun dp(value: Float) = value * service.resources.displayMetrics.density

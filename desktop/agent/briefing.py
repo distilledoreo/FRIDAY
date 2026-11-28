@@ -39,7 +39,7 @@ class Preferences(Strict):
     morning_enabled: bool = False
     morning_time: str = Field(default='08:00',pattern=r'^[0-2][0-9]:[0-5][0-9]$',max_length=5)
     proactive_enabled: bool = False
-    cadence_hours: int = Field(default=72,ge=72,le=720)
+    cadence_hours: int = Field(default=24,ge=1,le=720)
     quiet_start: str = Field(default='21:00',pattern=r'^[0-2][0-9]:[0-5][0-9]$',max_length=5)
     quiet_end: str = Field(default='08:00',pattern=r'^[0-2][0-9]:[0-5][0-9]$',max_length=5)
 

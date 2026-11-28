@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -229,6 +230,65 @@ class GenUiRenderTest {
         compose.onNodeWithText("Interactive controls").assertIsDisplayed()
         compose.runOnIdle { enabled = false }
         compose.onNodeWithText("Interactive controls").assertDoesNotExist()
+    }
+
+    @Test
+    fun richInteractiveComponentsRenderAndRespond() {
+        val rich = """
+            <compare title="Phone choices" items={[
+              {title: 'Pixel 10', badge: 'Top pick', price: '${'$'}799', highlight: true, pros: ['Clean Android'], cons: ['128GB base']},
+              {title: 'Galaxy S26', price: '${'$'}899', pros: ['Bright screen'], cons: ['Bloatware']}
+            ]}/>
+            <kanban title="Sprint" columns={[
+              {id: 'todo', title: 'To Do', items: [{id: 't1', title: 'Ship UI'}]},
+              {id: 'done', title: 'Done', items: []}
+            ]}/>
+            <flashcard title="Spanish" cards={[{front: 'Hola', back: 'Hello', hint: 'Greeting'}]}/>
+            <quiz title="Quick check" questions={[{question: '2 + 2?', options: ['3', '4'], answer: 1, explanation: 'Basic math'}]}/>
+            <diff title="Config" before={'timeout = 10\nretries = 1'} after={'timeout = 30\nretries = 1'}/>
+            <accordion items={[{title: 'Day 1', content: 'Arrive in Tokyo'}]}/>
+            <choices prompt="Next step?" options={[{label: 'Compare flights', value: 'Compare flights'}]}/>
+        """.trimIndent()
+        val compiled = UiCompiler.compile(rich, complete = true)
+        val runtime = UiRuntime()
+        val rendered = runtime.load(compiled)
+        assertTrue(rendered.diagnostics.none { it.severity == com.localfirst.assistant.genui.Severity.ERROR })
+        val actions = mutableListOf<UiAction>()
+        val fields = GenUiFieldStore()
+        val context = GenUiContext(
+            dispatch = { cb, args -> runtime.dispatch(cb, args) },
+            act = { actions += it },
+            images = null,
+            bindings = emptyMap(),
+            animate = false,
+            fields = fields,
+        )
+        compose.setContent {
+            AssistantTheme(preferences = AppearanceSettings(theme = ThemeMode.DARK, reducedMotion = true)) {
+                Surface(Modifier.fillMaxSize()) {
+                    androidx.compose.foundation.layout.Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        GenUiContent(rendered.nodes, context)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Phone choices").assertIsDisplayed()
+        compose.onNodeWithText("Pixel 10").assertIsDisplayed()
+        compose.onNodeWithText("Ship UI").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Hola").performScrollTo().assertIsDisplayed()
+        // Flip flashcard
+        compose.onNodeWithText("Hola").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Hello").performScrollTo().assertIsDisplayed()
+        // Answer quiz correctly
+        compose.onNodeWithText("4").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Score: 1/1").performScrollTo().assertIsDisplayed()
+        // Fallback markdown includes new components
+        val md = com.localfirst.assistant.genui.UiFallback.markdown(rendered.nodes)
+        assertTrue(md.contains("Pixel 10"))
+        assertTrue(md.contains("Ship UI"))
+        assertTrue(md.contains("Hola"))
     }
 
 }

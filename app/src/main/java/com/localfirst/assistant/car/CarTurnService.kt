@@ -36,7 +36,13 @@ class CarTurnService : Service() {
             .setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle("Answering your message")
             .build()
-        ServiceCompat.startForeground(this, 951, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE)
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
+        } else 0
+        if (runCatching { ServiceCompat.startForeground(this, 951, notification, fgsType) }.isFailure) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         scope.coroutineContext.cancelChildren()
         scope.launch {
             delay(500)
@@ -58,7 +64,6 @@ class CarTurnService : Service() {
         private const val CHANNEL = "car_turn"
 
         fun start(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
             runCatching { context.startForegroundService(Intent(context, CarTurnService::class.java)) }
         }
     }

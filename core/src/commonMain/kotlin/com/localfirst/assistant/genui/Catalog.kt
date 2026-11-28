@@ -185,6 +185,13 @@ class Catalog(private val specs: Map<String, ComponentSpec>, private val aliases
             component("timer", V, "seconds:num label:str autoStart:bool", "countdown timer that runs on the phone")
             component("countdown", V, "to:str label:str", "live countdown to a date/time")
             component("callout", B, "tone:enum(info,success,warning,danger,neutral) title:str icon:icon", "highlighted note")
+            component("compare", V, "title:str items:arr criteria:arr highlight:str onSelect:fn", "interactive side-by-side comparison board; items [{title, subtitle, badge, price, score, pros, cons, specs, highlight, action}]")
+            component("kanban", V, "title:str columns:arr", "interactive status board with moveable cards; columns [{id, title, tone, items:[{id, title, subtitle, tag}]}]")
+            component("flashcard", V, "title:str cards:arr", "interactive study deck that flips and tracks mastery; cards [{front, back, hint}]")
+            component("quiz", V, "title:str questions:arr", "interactive multiple-choice quiz with instant feedback and score; questions [{question, options, answer, explanation}]")
+            component("diff", V, "title:str before:str after:str language:str", "visual line-by-line before/after diff with copy button")
+            component("accordion", B, "items:arr multiple:bool", "expandable multi-section list; items [{title, subtitle, badge, content, defaultOpen}]")
+            component("choices", V, "prompt:str options:arr onSelect:fn", "tappable decision cards; options are strings or {label, description, badge, value}")
             component("empty", V, "title:str description:str icon:icon", "empty state", listed = false)
             component("skeleton", V, "lines:num", "loading placeholder", listed = false)
 
@@ -211,7 +218,9 @@ class Catalog(private val specs: Map<String, ComponentSpec>, private val aliases
                 Alias("metric", "stat"), Alias("kv", "facts"), Alias("alert", "callout"), Alias("note", "callout"), Alias("pill", "badge"),
                 Alias("tag", "badge"), Alias("carousel", "scroll"), Alias("textfield", "input"), Alias("dropdown", "select"),
                 Alias("radio", "radiogroup"), Alias("gauge", "ring"), Alias("graph", "chart"), Alias("thead", "box"), Alias("tbody", "box"),
-                Alias("checkitem", "check"), Alias("todo", "check"), Alias("Image", "image"), Alias("Card", "card"), Alias("Button", "button"),
+                Alias("checkitem", "check"), Alias("todo", "check"), Alias("board", "kanban"), Alias("flashcards", "flashcard"),
+                Alias("poll", "choices"), Alias("comparison", "compare"), Alias("faq", "accordion"),
+                Alias("Image", "image"), Alias("Card", "card"), Alias("Button", "button"),
                 Alias("Text", "text"), Alias("Title", "title"), Alias("Box", "box"), Alias("Row", "row"), Alias("Column", "column"),
                 Alias("Chart", "chart"), Alias("Table", "table"), Alias("Slider", "slider"), Alias("Badge", "badge"), Alias("Icon", "icon"),
                 Alias("Stat", "stat"), Alias("Grid", "grid"), Alias("Divider", "divider"), Alias("Callout", "callout"),

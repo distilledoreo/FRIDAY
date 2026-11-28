@@ -12,6 +12,8 @@ data class DashboardState(
     val scope: String = "", val loading: Boolean = false, val loaded: Boolean = false, val error: String? = null,
     val snapshot: JsonObject? = null, val followups: List<JsonObject> = emptyList(), val proposals: List<JsonObject> = emptyList(),
     val agentTasks: List<JsonObject> = emptyList(),
+    val goals: List<JsonObject> = emptyList(),
+    val nudges: List<JsonObject> = emptyList(),
 )
 
 /** Dashboard and daily brief settings, with the follow-ups and accounts they refer to. */
@@ -35,6 +37,13 @@ interface DashboardActions {
     fun deleteFollowup(id: String, scope: String): Job?
     fun snoozeFollowup(id: String, due: String, scope: String): Job?
     fun dismissProposal(id: String, scope: String): Job?
+    fun addGoal(title: String, description: String = "", kind: String = "general", cadenceMinutes: Int = 240, scope: String = ""): Job? = null
+    fun setGoalStatus(id: String, status: String, scope: String = ""): Job? = null
+    fun deleteGoal(id: String, scope: String = ""): Job? = null
+    fun evaluateProactive(scope: String = ""): Job? = null
+    fun approveNudge(id: String, onApproved: (JsonObject) -> Unit = {}): Job? = null
+    fun snoozeNudge(id: String, hours: Int = 2): Job? = null
+    fun dismissNudge(id: String): Job? = null
 }
 
 /** FRIDAY task states the dashboard groups by. */
@@ -64,7 +73,9 @@ class BriefingController(private val gateway: WorkspaceGateway, private val scop
                 val followups = gateway.request(scoped("/workspace/agent/briefing/followups", scope)).rows()
                 val proposals = proposals(scope)
                 val tasks = gateway.request("/workspace/agent/tasks?limit=100").rows()
-                if (identity == generation) dashboardState.value = DashboardState(scope, loaded = true, snapshot = snapshot, followups = followups, proposals = proposals, agentTasks = tasks)
+                val goals = try { (gateway.request(scoped("/workspace/agent/proactive/goals", scope)) as? JsonObject)?.get("items")?.rows().orEmpty() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                val nudges = try { (gateway.request("/workspace/agent/proactive/nudges") as? JsonObject)?.get("items")?.rows().orEmpty() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                if (identity == generation) dashboardState.value = DashboardState(scope, loaded = true, snapshot = snapshot, followups = followups, proposals = proposals, agentTasks = tasks, goals = goals, nudges = nudges)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (identity == generation) dashboardState.value = DashboardState(scope, error = "Your sources could not be refreshed. Check the computer connection and selected account permissions.")
@@ -123,6 +134,42 @@ class BriefingController(private val gateway: WorkspaceGateway, private val scop
     override fun dismissProposal(id: String, scope: String) = act("Suggestion dismissed.") {
         gateway.request("/workspace/agent/briefing/proposals/$id/dismiss", "POST")
         dashboardState.update { it.copy(proposals = it.proposals.filterNot { row -> row.string("id") == id }) }
+    }
+    override fun addGoal(title: String, description: String, kind: String, cadenceMinutes: Int, scope: String) = act("Goal saved.") {
+        require(title.isNotBlank() && title.length <= 200) { "Write a goal title up to 200 characters." }
+        gateway.request("/workspace/agent/proactive/goals", "POST", buildJsonObject {
+            put("title", title.trim()); put("description", description.trim()); put("kind", kind)
+            put("cadence_minutes", cadenceMinutes); put("scope", scope)
+        })
+        val goals = (gateway.request(scoped("/workspace/agent/proactive/goals", scope)) as? JsonObject)?.get("items")?.rows().orEmpty()
+        dashboardState.update { it.copy(goals = goals) }
+    }
+    override fun setGoalStatus(id: String, status: String, scope: String) = act {
+        gateway.request("/workspace/agent/proactive/goals/$id", "PATCH", buildJsonObject { put("status", status) })
+        val goals = (gateway.request(scoped("/workspace/agent/proactive/goals", scope)) as? JsonObject)?.get("items")?.rows().orEmpty()
+        dashboardState.update { it.copy(goals = goals) }
+    }
+    override fun deleteGoal(id: String, scope: String) = act("Goal removed.") {
+        gateway.request("/workspace/agent/proactive/goals/$id", "DELETE")
+        dashboardState.update { it.copy(goals = it.goals.filterNot { row -> row.string("id") == id }) }
+    }
+    override fun evaluateProactive(scope: String) = act("Checked proactive signals.") {
+        val res = gateway.request("/workspace/agent/proactive/evaluate", "POST", buildJsonObject { put("scope", scope); put("force", true) }).jsonObject
+        val nudges = res["items"]?.rows().orEmpty()
+        dashboardState.update { it.copy(nudges = nudges) }
+    }
+    override fun approveNudge(id: String, onApproved: (JsonObject) -> Unit) = act {
+        val res = gateway.request("/workspace/agent/proactive/nudges/$id/approve", "POST").jsonObject
+        dashboardState.update { it.copy(nudges = it.nudges.filterNot { row -> row.string("id") == id }) }
+        (res["nudge"] as? JsonObject)?.let(onApproved)
+    }
+    override fun snoozeNudge(id: String, hours: Int) = act("Snoozed for ${hours}h.") {
+        gateway.request("/workspace/agent/proactive/nudges/$id/snooze", "POST", buildJsonObject { put("hours", hours) })
+        dashboardState.update { it.copy(nudges = it.nudges.filterNot { row -> row.string("id") == id }) }
+    }
+    override fun dismissNudge(id: String) = act("Dismissed.") {
+        gateway.request("/workspace/agent/proactive/nudges/$id/dismiss", "POST")
+        dashboardState.update { it.copy(nudges = it.nudges.filterNot { row -> row.string("id") == id }) }
     }
     fun reset() { clearDashboard(); briefState.value = BriefState() }
 }

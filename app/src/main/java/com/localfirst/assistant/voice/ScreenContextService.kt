@@ -32,6 +32,8 @@ class ScreenContextService : Service() {
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
     private var lastFrameTime = 0L
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,6 +70,10 @@ class ScreenContextService : Service() {
             getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(displaySize)
             val width = displaySize.x.coerceAtLeast(1)
             val height = displaySize.y.coerceAtLeast(1)
+            if (captureThread == null) {
+                captureThread = HandlerThread("ScreenContextCapture").apply { start() }
+                captureHandler = Handler(captureThread!!.looper)
+            }
             createReader(width, height)
             display = projection!!.createVirtualDisplay("Assistant screen context", width, height, resources.configuration.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, handler)
@@ -119,7 +125,7 @@ class ScreenContextService : Service() {
                         frameAt = now
                     }
                 } finally { image.close() }
-            }, handler)
+            }, captureHandler ?: handler)
         }
     }
     override fun onDestroy() {
@@ -127,6 +133,7 @@ class ScreenContextService : Service() {
         display?.release(); display = null
         reader?.close(); reader = null
         projection?.stop(); projection = null
+        captureThread?.quitSafely(); captureThread = null; captureHandler = null
         synchronized(frameLock) { frame?.recycle(); frame = null; frameSourceWidth = 0; frameSourceHeight = 0 }
         super.onDestroy()
     }
@@ -182,17 +189,24 @@ class ScreenContextService : Service() {
             if (!active.value) return null
             SharedFrameGeometry(bitmap.width, bitmap.height, frameSourceWidth, frameSourceHeight)
         }
-        fun snapshot(context: Context, incognito: Boolean = false): Attachment? = synchronized(frameLock) {
-            val bitmap = frame
-            if (bitmap == null) {
-                android.util.Log.w("FRIDAYScreen", "snapshot: no frame (active=${active.value})")
-                return null
+        fun snapshot(context: Context, incognito: Boolean = false): Attachment? {
+            val copy = synchronized(frameLock) {
+                val bitmap = frame
+                if (bitmap == null) {
+                    android.util.Log.w("FRIDAYScreen", "snapshot: no frame (active=${active.value})")
+                    return null
+                }
+                if (!usable()) {
+                    android.util.Log.w("FRIDAYScreen", "snapshot: unusable (active=${active.value} visible=$screenVisible)")
+                    return null
+                }
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            } ?: return null
+            return try {
+                makeAttachment(context, copy, incognito, "Shared screen", "Screen captured when the user asked this question.")
+            } finally {
+                copy.recycle()
             }
-            if (!usable()) {
-                android.util.Log.w("FRIDAYScreen", "snapshot: unusable (active=${active.value} visible=$screenVisible)")
-                return null
-            }
-            makeAttachment(context, bitmap, incognito, "Shared screen", "Screen captured when the user asked this question.")
         }
 
         /**
@@ -204,22 +218,34 @@ class ScreenContextService : Service() {
             if (!active.value) return null
             val requestedAt = SystemClock.elapsedRealtime()
             repeat(FRESH_FRAME_WAIT_STEPS) {
-                synchronized(frameLock) {
+                val copy = synchronized(frameLock) {
                     val bitmap = frame
                     if (usable() && bitmap != null && frameAt > requestedAt) {
-                        return makeAttachment(context, bitmap, incognito, "Phone screen", "Screen captured at FRIDAY's request.")
+                        bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    } else null
+                }
+                if (copy != null) {
+                    return try {
+                        makeAttachment(context, copy, incognito, "Phone screen", "Screen captured at FRIDAY's request.")
+                    } finally {
+                        copy.recycle()
                     }
                 }
                 delay(FRESH_FRAME_STEP_MS)
             }
-            return synchronized(frameLock) {
+            val copy = synchronized(frameLock) {
                 val bitmap = frame
                 if (usable() && bitmap != null) {
-                    makeAttachment(context, bitmap, incognito, "Phone screen", "Screen captured at FRIDAY's request. The screen has not changed since the previous frame.")
+                    bitmap.copy(Bitmap.Config.ARGB_8888, false)
                 } else {
                     android.util.Log.w("FRIDAYScreen", "captureFreshSnapshot: unusable after wait (active=${active.value} visible=$screenVisible hasFrame=${frame != null})")
                     null
                 }
+            } ?: return null
+            return try {
+                makeAttachment(context, copy, incognito, "Phone screen", "Screen captured at FRIDAY's request. The screen has not changed since the previous frame.")
+            } finally {
+                copy.recycle()
             }
         }
 

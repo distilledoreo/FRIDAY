@@ -1367,7 +1367,9 @@ class ChatViewModel(
                     val proposals=jsonRows(JSONObject(client.request("/workspace/agent/briefing/proposals?scope=$scope")).getJSONArray("items"))
                     val jobs=JSONArray(client.request("/workspace/jobs"))
                     val agentTasks=jsonRows(JSONArray(client.request("/workspace/agent/tasks?limit=100")))
-                    DashboardState(scope=selectedScope,loaded=true,snapshot=snapshot,followups=followups,proposals=proposals,tasks=(0 until jobs.length()).map { BackgroundTask.from(jobs.getJSONObject(it)) },agentTasks=agentTasks)
+                    val goals=runCatching { jsonRows(JSONObject(client.request("/workspace/agent/proactive/goals?scope=$scope")).getJSONArray("items")) }.getOrDefault(emptyList())
+                    val nudges=runCatching { jsonRows(JSONObject(client.request("/workspace/agent/proactive/nudges")).getJSONArray("items")) }.getOrDefault(emptyList())
+                    DashboardState(scope=selectedScope,loaded=true,snapshot=snapshot,followups=followups,proposals=proposals,tasks=(0 until jobs.length()).map { BackgroundTask.from(jobs.getJSONObject(it)) },agentTasks=agentTasks,goals=goals,nudges=nudges)
                 }
                 // No calendar connected on the PC: show today from the phone's own calendar instead.
                 val pcCalendar=data.snapshot?.optJSONArray("sections")?.let { s -> (0 until s.length()).map { s.getJSONObject(it) } }?.firstOrNull { it.optString("kind")=="calendar" }
@@ -1415,6 +1417,54 @@ class ChatViewModel(
     fun dismissDashboardProposal(id:String) = workspaceAction {
         workspace?.request("/workspace/agent/briefing/proposals/$id/dismiss","POST")?:error("Computer unavailable")
         _state.update { it.copy(dashboard=it.dashboard.copy(proposals=it.dashboard.proposals.filterNot { row->row.optString("id")==id })) };"Suggestion dismissed."
+    }
+    fun addProactiveGoal(title:String, description:String="", kind:String="general", cadenceMinutes:Int=240, scope:String=_state.value.projectId.orEmpty()) = workspaceAction {
+        val client = workspace ?: error("Computer unavailable")
+        client.request("/workspace/agent/proactive/goals", "POST", JSONObject()
+            .put("title", title.trim()).put("description", description.trim()).put("kind", kind)
+            .put("cadence_minutes", cadenceMinutes).put("scope", scope))
+        val goals = jsonRows(JSONObject(client.request("/workspace/agent/proactive/goals?scope=${Uri.encode(scope)}")).getJSONArray("items"))
+        _state.update { it.copy(dashboard = it.dashboard.copy(goals = goals)) }
+        "Goal saved."
+    }
+    fun setProactiveGoalStatus(id:String, status:String, scope:String=_state.value.projectId.orEmpty()) = workspaceAction {
+        val client = workspace ?: error("Computer unavailable")
+        client.request("/workspace/agent/proactive/goals/$id", "PATCH", JSONObject().put("status", status))
+        val goals = jsonRows(JSONObject(client.request("/workspace/agent/proactive/goals?scope=${Uri.encode(scope)}")).getJSONArray("items"))
+        _state.update { it.copy(dashboard = it.dashboard.copy(goals = goals)) }
+        ""
+    }
+    fun deleteProactiveGoal(id:String) = workspaceAction {
+        val client = workspace ?: error("Computer unavailable")
+        client.request("/workspace/agent/proactive/goals/$id", "DELETE")
+        _state.update { it.copy(dashboard = it.dashboard.copy(goals = it.dashboard.goals.filterNot { row -> row.optString("id") == id })) }
+        "Goal removed."
+    }
+    fun evaluateProactive(scope:String=_state.value.projectId.orEmpty()) = workspaceAction {
+        val client = workspace ?: error("Computer unavailable")
+        val res = JSONObject(client.request("/workspace/agent/proactive/evaluate", "POST", JSONObject().put("scope", scope).put("force", true)))
+        val nudges = jsonRows(res.optJSONArray("items") ?: JSONArray())
+        _state.update { it.copy(dashboard = it.dashboard.copy(nudges = nudges)) }
+        "Checked proactive signals."
+    }
+    fun approveProactiveNudge(id:String, onApproved:(JSONObject)->Unit={}) = workspaceAction {
+        val client = workspace ?: error("Computer unavailable")
+        val res = JSONObject(client.request("/workspace/agent/proactive/nudges/$id/approve", "POST"))
+        _state.update { it.copy(dashboard = it.dashboard.copy(nudges = it.dashboard.nudges.filterNot { row -> row.optString("id") == id })) }
+        res.optJSONObject("nudge")?.let { nudge -> withContext(Dispatchers.Main) { onApproved(nudge) } }
+        ""
+    }
+    fun snoozeProactiveNudge(id:String, hours:Int=2) = workspaceAction {
+        val client = workspace ?: error("Computer unavailable")
+        client.request("/workspace/agent/proactive/nudges/$id/snooze", "POST", JSONObject().put("hours", hours))
+        _state.update { it.copy(dashboard = it.dashboard.copy(nudges = it.dashboard.nudges.filterNot { row -> row.optString("id") == id })) }
+        "Snoozed for ${hours}h."
+    }
+    fun dismissProactiveNudge(id:String) = workspaceAction {
+        val client = workspace ?: error("Computer unavailable")
+        client.request("/workspace/agent/proactive/nudges/$id/dismiss", "POST")
+        _state.update { it.copy(dashboard = it.dashboard.copy(nudges = it.dashboard.nudges.filterNot { row -> row.optString("id") == id })) }
+        "Dismissed."
     }
     fun saveBriefPreferences(preferences: JSONObject) = workspaceAction {
         workspace?.request("/workspace/agent/briefing/settings", "PUT", preferences) ?: error("Computer unavailable.")

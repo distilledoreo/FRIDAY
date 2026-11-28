@@ -127,16 +127,16 @@ class VoiceBubble(context: Context, private val scope: CoroutineScope) {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         activePointer = event.getPointerId(0)
-                        downLocalX = event.getX(0)
-                        downLocalY = event.getY(0)
+                        downLocalX = event.rawX
+                        downLocalY = event.rawY
                         startWindowX = params.x
                         startWindowY = params.y
                         dragMoved = false
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val index = event.findPointerIndex(activePointer).takeIf { it >= 0 } ?: return true
-                        val dx = (event.getX(index) - downLocalX).toInt()
-                        val dy = (event.getY(index) - downLocalY).toInt()
+                        if (event.findPointerIndex(activePointer) < 0) return true
+                        val dx = (event.rawX - downLocalX).toInt()
+                        val dy = (event.rawY - downLocalY).toInt()
                         if (!dragMoved && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
                             dragMoved = true
                         }
@@ -144,7 +144,7 @@ class VoiceBubble(context: Context, private val scope: CoroutineScope) {
                             // Every move event repositions: the window follows the finger until lift.
                             params.x = clampBubbleAxis(startWindowX + dx, bubbleAxisLimit(horizontal = true))
                             params.y = clampBubbleAxis(startWindowY + dy, bubbleAxisLimit(horizontal = false))
-                            if (shown) window.updateViewLayout(overlay, params)
+                            if (shown) runCatching { window.updateViewLayout(overlay, params) }
                         }
                     }
                     MotionEvent.ACTION_POINTER_UP -> {
@@ -192,17 +192,17 @@ class VoiceBubble(context: Context, private val scope: CoroutineScope) {
         mute.contentDescription = if (paused) "Resume voice" else
             if (state.micMuted) "Unmute microphone" else "Mute microphone"
         applyVisibility()
-        if (shown) window.updateViewLayout(overlay, params)
+        if (shown) runCatching { window.updateViewLayout(overlay, params) }
     }
 
     fun show() {
         if (shown) return
-        window.addView(overlay, params)
+        runCatching { window.addView(overlay, params) }
     }
 
     fun hide() {
         if (!shown) return
-        window.removeView(overlay)
+        runCatching { window.removeView(overlay) }
         expanded = false
         applyVisibility()
     }
@@ -218,7 +218,7 @@ class VoiceBubble(context: Context, private val scope: CoroutineScope) {
     private fun setExpanded(value: Boolean) {
         expanded = value
         applyVisibility()
-        if (shown) window.updateViewLayout(overlay, params)
+        if (shown) runCatching { window.updateViewLayout(overlay, params) }
     }
 
     companion object {

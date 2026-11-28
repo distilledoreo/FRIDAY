@@ -12,8 +12,8 @@ android {
         applicationId = "com.localfirst.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 93
-        versionName = "0.30.7"
+        versionCode = 95
+        versionName = "0.31.0"
         // ONNX Runtime (the wake phrase) is the only native code; one 64-bit ARM copy keeps the APK small.
         ndk { abiFilters += "arm64-v8a" }
     }

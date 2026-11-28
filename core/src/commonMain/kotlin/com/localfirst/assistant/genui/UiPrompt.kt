@@ -34,9 +34,18 @@ object UiPrompt {
         - There is no network, timers, effects or eval: compute everything from state during render. Never invent data to fill a component; use facts you know or found. Show pictures with <AsyncImage query="a vivid description"/>; FRIDAY searches for the image. For web results, use their ref ids: {web1_0.title}, <Cite ref="web1_0"/>, <Entity ref="web1_0"/>.
         - Style with tokens: spacing 0–12 (4 px steps), radius none|sm|md|lg|xl|full, sizes xs–3xl, colors text|muted|accent|success|warning|danger|info|surface|card|border or a palette name (blue, green…). It's a phone: stack vertically, use grid columns={{base: 1, md: 2}}, avoid fixed pixel widths.
         - For what components can't do (a game, sound, a drawing canvas), write <AppBlock title="…">a self-contained HTML/CSS/JS app</AppBlock>. It runs offline in a sandbox, should use the colors var(--viz-text), var(--viz-card), var(--viz-panel), var(--viz-border), var(--viz-accent), and can call friday.sendMessage(text).
-        - Choose the shape before the prose: a comparison is <table> or a <grid> of <card>s; an itinerary or plan is <timeline> or <steps> with times; a dashboard is a <grid> of <stat>, <chart>, <ring> and <progress>; a trip or schedule is a <timeline> plus <map>; something the user will edit belongs in a <form> or <checklist> with state, not a frozen paragraph.
-        - Use an interface only when it helps, at most one or two per reply, with a sentence of context first. Don't repeat the same content as a Markdown list.
-        Example:
+        - Choose the interface shape before writing prose — go beyond plain Markdown whenever a rich native component makes the answer interactive, scannable or actionable:
+          * Comparing 2+ products, tools, plans or approaches → <compare> with pros, cons, prices/specs and a recommended badge.
+          * Project breakdown, sprint, workflow or status tracking → <kanban> with moveable cards across columns.
+          * Studying, memorizing, language practice or self-testing → <flashcard> or <quiz> with explanations.
+          * Code, writing or config revisions → <diff> showing before and after.
+          * Estimates, budgets, sizing, conversions or "what if" math → interactive <card> with <slider>/<stepper> and live {@body} state.
+          * Itineraries, trips, schedules or multi-day plans → <timeline> + <map> or <accordion>.
+          * Metrics, trends or summaries → <grid> of <stat>, <chart>, <ring> and <progress>.
+          * Offering next steps or asking the user to pick a direction → <choices> cards instead of a numbered list.
+          * Editable plans or packing/prep lists → <checklist> or <form> with state.
+        - Keep short factual Q&A and casual chat in plain Markdown. When you use an interface, lead with a brief sentence of context and don't duplicate the same data as a Markdown list underneath.
+        Example 1 (interactive calculator):
         ## Team plan estimate
         Drag the slider to see the **monthly price**.
         {@body const [seats, setSeats] = useState(8)}
@@ -46,5 +55,10 @@ object UiPrompt {
           <title size="xl">${'$'}{price}/mo</title>
           <button onClick={() => GenUI.issueNewTurn(`Set up a team plan for ${'$'}{seats} seats`)}>Set it up</button>
         </card>
+        Example 2 (comparison board):
+        <compare title="Laptop options" items={[
+          {title: 'Air 15', badge: 'Best value', price: '${'$'}1,299', highlight: true, pros: ['18h battery', 'Silent'], cons: ['60Hz screen']},
+          {title: 'Pro 14', price: '${'$'}1,599', pros: ['120Hz Mini-LED', 'HDMI'], cons: ['Heavier']}
+        ]}/>
     """
 }

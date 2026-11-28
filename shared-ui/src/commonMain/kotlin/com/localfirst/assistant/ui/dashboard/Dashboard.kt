@@ -183,6 +183,81 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
                 Spacer(Modifier.height(4.dp))
             } }
             val suggestions = if (!shown("situations")) emptyList() else data.proposals.filter { dashboardProposalKinds(level, it.text("kind")) && it.text("kind") != "followup" }.take(level.suggestionLimit)
+            if (data.nudges.isNotEmpty()) item { DashCard {
+                Row(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SparkleGlyph(); Spacer(Modifier.width(12.dp))
+                    Text("Proactive · Needs your OK", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text("${data.nudges.size}", style = MaterialTheme.typography.labelLarge, color = accent)
+                }
+                data.nudges.take(6).forEach { nudge ->
+                    val nid = nudge.text("id")
+                    val action = nudge["proposed_action"] as? JsonObject
+                    val actionLabel = action?.text("label")?.ifBlank { "Approve" } ?: "Approve"
+                    Column(Modifier.fillMaxWidth().padding(start = 50.dp, end = 16.dp, top = 6.dp, bottom = 8.dp)) {
+                        Text(nudge.text("title"), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        nudge.text("summary").takeIf { it.isNotBlank() }?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DashPill(actionLabel, primary = true, enabled = enabled) {
+                                actions.approveNudge(nid) { approved ->
+                                    val actObj = approved["proposed_action"] as? JsonObject ?: action
+                                    when (actObj?.text("type")) {
+                                        "open_activity" -> { onClose(); go.openFriday(actObj.text("task_id").takeIf { it.isNotBlank() }) }
+                                        else -> {
+                                            val prompt = actObj?.text("prompt").orEmpty().ifBlank { "Help me with: ${nudge.text("title")}" }
+                                            talk(prompt)
+                                        }
+                                    }
+                                }
+                            }
+                            DashPill("Snooze 2h", enabled = enabled) { actions.snoozeNudge(nid, 2) }
+                            DashPill("Dismiss", enabled = enabled) { actions.dismissNudge(nid) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            } }
+            item { DashCard {
+                var newGoal by remember { mutableStateOf("") }
+                Row(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SparkleGlyph(); Spacer(Modifier.width(12.dp))
+                    Text("Goals & Watchers", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { actions.evaluateProactive(scope) }, enabled = enabled) { Text("Check now") }
+                }
+                if (data.goals.isEmpty()) {
+                    Text("Add an ongoing goal for FRIDAY to watch and draft check-ins.", Modifier.padding(start = 50.dp, end = 16.dp, top = 2.dp, bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = muted)
+                }
+                data.goals.take(6).forEach { goal ->
+                    val gid = goal.text("id")
+                    val active = goal.text("status") == "active"
+                    Row(Modifier.fillMaxWidth().padding(start = 50.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(goal.text("title"), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${if (active) "Active" else "Paused"} · every ${goal.number("cadence_minutes").takeIf { it.isFinite() }?.toInt() ?: 240}m", style = MaterialTheme.typography.labelSmall, color = muted)
+                        }
+                        TextButton(onClick = { actions.setGoalStatus(gid, if (active) "paused" else "active", scope) }, enabled = enabled) { Text(if (active) "Pause" else "Resume") }
+                        TextButton(onClick = { actions.deleteGoal(gid, scope) }, enabled = enabled) { Text("Remove") }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newGoal,
+                        onValueChange = { newGoal = it.take(200) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = { Text("Watch flight prices, track PR…") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            if (newGoal.isNotBlank() && enabled) { actions.addGoal(newGoal.trim(), scope = scope); newGoal = "" }
+                        }),
+                    )
+                    TextButton(
+                        onClick = { if (newGoal.isNotBlank()) { actions.addGoal(newGoal.trim(), scope = scope); newGoal = "" } },
+                        enabled = enabled && newGoal.isNotBlank(),
+                    ) { Text("Add") }
+                }
+            } }
             if (suggestions.isNotEmpty()) item { DashCard {
                 Row(Modifier.padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     SparkleGlyph(); Spacer(Modifier.width(12.dp)); Text("Worth a look", style = MaterialTheme.typography.titleMedium)
