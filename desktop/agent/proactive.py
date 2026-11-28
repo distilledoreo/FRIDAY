@@ -1,17 +1,21 @@
-"""Proactive agent core: standing goals, read-only signal checks, and propose-first nudges.
+"""Proactive agent core: standing goals, live read-only signal watchers, and propose-first nudges.
 
-By default, FRIDAY runs only low-risk read-only checks and drafts proposed actions
-for one-tap user approval. Every approval, snooze, or dismissal updates preference
-weights so FRIDAY adapts to what the user actually wants to hear about.
+By default, FRIDAY runs only low-risk read-only checks (follow-ups, upcoming calendar
+events, web/price change searches, stalled tasks, and opt-in email triage) and drafts
+proposed actions for one-tap user approval. Every approval, snooze, or dismissal updates
+preference weights so FRIDAY adapts to what the user actually wants to hear about.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import sqlite3
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -40,6 +44,15 @@ class GoalUpdate(Strict):
     description: str | None = Field(default=None, max_length=1000)
 
 
+class SignalConfig(Strict):
+    followups: bool = True
+    calendar: bool = True
+    web_watch: bool = True
+    tasks: bool = True
+    email: bool = False
+    calendar_lead_minutes: int = Field(default=60, ge=15, le=240)
+
+
 class SnoozeRequest(Strict):
     hours: int = Field(default=2, ge=1, le=72)
 
@@ -50,13 +63,15 @@ class EvaluateRequest(Strict):
 
 
 class ProactiveEngine:
-    """Tracks standing goals, evaluates read-only signals, and manages propose-first nudges."""
+    """Tracks standing goals, evaluates live read-only signals, and manages propose-first nudges."""
 
-    def __init__(self, root: Path | str, briefing=None, approvals=None, now=time.time):
+    def __init__(self, root: Path | str, briefing=None, approvals=None, accounts=None, search=None, now=time.time):
         self.root = Path(root)
         self.path = self.root / 'proactive.sqlite'
         self.briefing = briefing
         self.approvals = approvals
+        self.accounts = accounts
+        self.search = search
         self.now = now
         self.root.mkdir(parents=True, exist_ok=True)
         with self.db() as db:
@@ -99,6 +114,11 @@ class ProactiveEngine:
                     dismissed INTEGER NOT NULL DEFAULT 0,
                     updated REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS signal_settings(
+                    id INTEGER PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated REAL NOT NULL
+                );
             ''')
         self.path.chmod(0o600)
 
@@ -106,6 +126,27 @@ class ProactiveEngine:
         conn = sqlite3.connect(self.path, timeout=3)
         conn.row_factory = sqlite3.Row
         return conn
+
+    # ---- Signal Settings -----------------------------------------------------
+
+    def signals(self) -> dict[str, Any]:
+        defaults = SignalConfig().model_dump()
+        with self.db() as db:
+            row = db.execute('SELECT value FROM signal_settings WHERE id=1').fetchone()
+        if row:
+            try:
+                saved = json.loads(row['value'])
+                if isinstance(saved, dict):
+                    defaults.update({k: saved[k] for k in defaults if k in saved})
+            except (ValueError, TypeError):
+                pass
+        return defaults
+
+    def set_signals(self, body: SignalConfig) -> dict[str, Any]:
+        data = body.model_dump()
+        with self.db() as db:
+            db.execute('INSERT OR REPLACE INTO signal_settings VALUES(1,?,?)', (json.dumps(data), self.now()))
+        return data
 
     # ---- Goals ---------------------------------------------------------------
 
@@ -187,7 +228,7 @@ class ProactiveEngine:
             return False
         return row['dismissed'] >= 5 and row['approved'] == 0
 
-    # ---- Nudges & Evaluation -------------------------------------------------
+    # ---- Nudges & Live Signal Evaluation -------------------------------------
 
     def _format_nudge(self, row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
@@ -200,7 +241,6 @@ class ProactiveEngine:
     def list_nudges(self, include_snoozed: bool = False) -> dict[str, Any]:
         now = self.now()
         with self.db() as db:
-            # Wake up snoozed nudges whose timer has elapsed.
             db.execute(
                 "UPDATE nudges SET status='pending', updated=? WHERE status='snoozed' AND snooze_until<=?",
                 (now, now),
@@ -218,6 +258,7 @@ class ProactiveEngine:
         return {
             'items': [self._format_nudge(r) for r in rows],
             'preferences': self.preferences_summary(),
+            'signals': self.signals(),
         }
 
     def _upsert_nudge(
@@ -251,29 +292,107 @@ class ProactiveEngine:
         )
         return True
 
-    def evaluate(self, scope: str = '', force: bool = False) -> dict[str, Any]:
+    async def _run_web_watch(self, query: str) -> tuple[str, str, str] | None:
+        """Runs a read-only web search and returns (fingerprint, headline_summary, top_url)."""
+        if self.search is None or not query.strip():
+            return None
+        try:
+            raw = await self.search(query.strip(), 5)
+        except Exception:
+            return None
+        results = raw.get('results') if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        if not isinstance(results, list) or not results:
+            return None
+        top = []
+        for item in results[:3]:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get('title') or '').strip()[:140]
+            snippet = str(item.get('content') or item.get('snippet') or '').strip()[:200]
+            url = str(item.get('url') or '').strip()[:300]
+            if title or snippet:
+                top.append((title, snippet, url))
+        if not top:
+            return None
+        fp = hashlib.sha256(json.dumps([(t, s) for t, s, _ in top], ensure_ascii=False).encode()).hexdigest()[:16]
+        lead_title, lead_snippet, lead_url = top[0]
+        summary = f"{lead_title}: {lead_snippet}" if lead_snippet else lead_title
+        return fp, summary[:450], lead_url
+
+    async def evaluate(self, scope: str = '', force: bool = False) -> dict[str, Any]:
         """Run low-risk read-only signal checks and draft propose-first nudges."""
         now = self.now()
+        sig = self.signals()
         silent = False
+        brief_cfg: dict[str, Any] = {}
         if self.briefing is not None:
             try:
-                settings = self.briefing.settings()
-                silent = quiet(settings, now)
+                brief_cfg = self.briefing.settings()
+                silent = quiet(brief_cfg, now)
                 if silent and not force:
                     return {**self.list_nudges(), 'quiet': True, 'notify': False, 'created': 0}
             except Exception:
                 pass
 
+        # Perform async read-only fetches outside the SQLite write lock.
+        upcoming_events: list[dict[str, Any]] = []
+        if sig['calendar'] and self.accounts is not None and brief_cfg.get('calendar_account_id'):
+            try:
+                tz = ZoneInfo(brief_cfg.get('timezone') or 'UTC')
+                start_dt = datetime.fromtimestamp(now, tz)
+                end_dt = start_dt + timedelta(minutes=int(sig['calendar_lead_minutes']))
+                cal_res = await self.accounts.read_calendar(
+                    brief_cfg['calendar_account_id'], start_dt.isoformat(), end_dt.isoformat(), 10
+                )
+                upcoming_events = cal_res.get('events') or []
+            except Exception:
+                upcoming_events = []
+
+        unread_mail: list[tuple[str, dict[str, Any]]] = []
+        if sig['email'] and self.accounts is not None and getattr(self.accounts, 'vault', None) is not None:
+            try:
+                for acc in self.accounts.vault.list()[:3]:
+                    aid = acc.get('id')
+                    if not aid:
+                        continue
+                    try:
+                        res = await self.accounts.read_messages(aid, query='is:unread', limit=3)
+                    except Exception:
+                        continue
+                    for msg in (res.get('messages') or [])[:3]:
+                        if isinstance(msg, dict) and msg.get('id'):
+                            unread_mail.append((aid, msg))
+            except Exception:
+                unread_mail = []
+
+        with self.db() as db:
+            due_goals = [
+                dict(r) for r in db.execute(
+                    "SELECT * FROM goals WHERE status='active' AND (scope='' OR scope=?)", (scope,)
+                ).fetchall()
+            ]
+
+        web_results: dict[str, tuple[str, str, str]] = {}
+        if sig['web_watch'] and self.search is not None:
+            for g in due_goals:
+                interval = max(15, int(g['cadence_minutes'])) * 60
+                if not force and (now - float(g['last_checked'])) < interval:
+                    continue
+                if g['kind'] == 'watch' and g['check_query']:
+                    res = await self._run_web_watch(g['check_query'])
+                    if res is not None:
+                        web_results[g['id']] = res
+
         created = 0
         with self.db() as db:
-            # 1. Overdue & due-soon follow-ups from briefing store
-            if self.briefing is not None and not self._kind_cooled_down(db, 'overdue_followup'):
+            # 1. Overdue & due-soon follow-ups
+            if sig['followups'] and self.briefing is not None and not self._kind_cooled_down(db, 'overdue_followup'):
                 try:
                     for fu in self.briefing.followups(scope):
                         due = fu.get('due')
                         if due is None:
                             continue
-                        if due <= now + 3600:  # due within the next hour or overdue
+                        if due <= now + 3600:
                             overdue = due <= now
                             source_key = f"followup:{fu['id']}:{int(due)}"
                             ok = self._upsert_nudge(
@@ -282,7 +401,7 @@ class ProactiveEngine:
                                 source_key=source_key,
                                 kind='overdue_followup',
                                 title=f"{'Overdue' if overdue else 'Due soon'}: {fu['title'][:120]}",
-                                summary='Tap Approve to work through this with FRIDAY, or Snooze to push it back.',
+                                summary='Tap Handle with FRIDAY to work through this, or Snooze to push it back.',
                                 rationale='Saved follow-up reached its due window.',
                                 proposed_action={
                                     'type': 'chat_turn',
@@ -298,17 +417,74 @@ class ProactiveEngine:
                 except Exception:
                     pass
 
-            # 2. Standing goals whose check cadence has elapsed
-            goals = db.execute(
-                "SELECT * FROM goals WHERE status='active' AND (scope='' OR scope=?)",
-                (scope,),
-            ).fetchall()
-            for g in goals:
+            # 2. Upcoming calendar event prep
+            if sig['calendar'] and upcoming_events and not self._kind_cooled_down(db, 'upcoming_event'):
+                for ev in upcoming_events[:5]:
+                    ev_id = str(ev.get('id') or '')[:128]
+                    ev_title = str(ev.get('title') or ev.get('summary') or '').strip()[:140]
+                    if not ev_title:
+                        continue
+                    start_obj = ev.get('start') if isinstance(ev.get('start'), dict) else {}
+                    start_str = str(start_obj.get('dateTime') or start_obj.get('date') or '')
+                    loc = str(ev.get('location') or '').strip()[:120]
+                    source_key = f"cal:{ev_id or ev_title}:{start_str}"
+                    loc_note = f" · {loc}" if loc else ''
+                    ok = self._upsert_nudge(
+                        db,
+                        goal_id=None,
+                        source_key=source_key,
+                        kind='upcoming_event',
+                        title=f"Coming up: {ev_title}",
+                        summary=f"Starts soon ({start_str}){loc_note}. Want a quick prep brief?",
+                        rationale=f"Calendar event starts within {sig['calendar_lead_minutes']} minutes.",
+                        proposed_action={
+                            'type': 'chat_turn',
+                            'label': 'Prep with FRIDAY',
+                            'prompt': f"Help me prepare for my upcoming event \"{ev_title}\"{loc_note}.",
+                        },
+                        priority='high',
+                        now=now,
+                    )
+                    if ok:
+                        created += 1
+
+            # 3. Standing goals & live web/price watchers
+            for g in due_goals:
                 interval = max(15, int(g['cadence_minutes'])) * 60
                 if not force and (now - float(g['last_checked'])) < interval:
                     continue
                 if self._kind_cooled_down(db, 'goal_check') and not force:
                     continue
+
+                if g['id'] in web_results:
+                    fp, web_summary, top_url = web_results[g['id']]
+                    changed = (fp != g['last_signal'])
+                    db.execute('UPDATE goals SET last_checked=?, last_signal=?, updated=? WHERE id=?', (now, fp, now, g['id']))
+                    if not changed and not force:
+                        continue
+                    source_key = f"watch:{g['id']}:{fp}"
+                    ok = self._upsert_nudge(
+                        db,
+                        goal_id=g['id'],
+                        source_key=source_key,
+                        kind='goal_check',
+                        title=f"Update on: {g['title']}",
+                        summary=web_summary,
+                        rationale=f"Web watcher detected new results for \"{g['check_query']}\".",
+                        proposed_action={
+                            'type': 'chat_turn',
+                            'label': 'Review update',
+                            'prompt': f"Review the latest update for my goal \"{g['title']}\" (query: {g['check_query']}). Top result: {web_summary} ({top_url}). Summarize what changed and suggest next steps.",
+                            'goal_id': g['id'],
+                            'url': top_url,
+                        },
+                        priority='normal',
+                        now=now,
+                    )
+                    if ok:
+                        created += 1
+                    continue
+
                 bucket = int(now // interval)
                 source_key = f"goal:{g['id']}:{bucket}"
                 query_hint = f" ({g['check_query']})" if g['check_query'] else ''
@@ -337,8 +513,35 @@ class ProactiveEngine:
                 if ok:
                     created += 1
 
-            # 3. Stalled / awaiting approval agent tasks
-            if self.approvals is not None and not self._kind_cooled_down(db, 'stalled_task'):
+            # 4. Opt-in email triage
+            if sig['email'] and unread_mail and not self._kind_cooled_down(db, 'email_triage'):
+                for aid, msg in unread_mail[:5]:
+                    mid = str(msg.get('id') or '')[:128]
+                    subj = str(msg.get('subject') or '(No subject)').strip()[:140]
+                    sender = str(msg.get('from') or 'Unknown sender').strip()[:100]
+                    preview = str(msg.get('preview') or '').strip()[:200]
+                    source_key = f"mail:{aid}:{mid}"
+                    ok = self._upsert_nudge(
+                        db,
+                        goal_id=None,
+                        source_key=source_key,
+                        kind='email_triage',
+                        title=f"Unread email: {subj}",
+                        summary=f"From {sender}" + (f" — {preview}" if preview else ''),
+                        rationale='Opt-in unread email watcher found a new message.',
+                        proposed_action={
+                            'type': 'chat_turn',
+                            'label': 'Triage in chat',
+                            'prompt': f"Help me review and draft a reply to the email \"{subj}\" from {sender} (account {aid}, message {mid}).",
+                        },
+                        priority='normal',
+                        now=now,
+                    )
+                    if ok:
+                        created += 1
+
+            # 5. Stalled / awaiting approval agent tasks
+            if sig['tasks'] and self.approvals is not None and not self._kind_cooled_down(db, 'stalled_task'):
                 try:
                     tasks = self.approvals.list(limit=30)
                     for task in tasks:
@@ -411,6 +614,14 @@ def routes(router, engine: ProactiveEngine):
         except (ValueError, KeyError, TypeError) as err:
             raise HTTPException(409, str(err)) from None
 
+    @router.get('/proactive/signals')
+    async def get_signals():
+        return engine.signals()
+
+    @router.put('/proactive/signals')
+    async def put_signals(body: SignalConfig):
+        return checked(engine.set_signals, body)
+
     @router.get('/proactive/goals')
     async def list_goals(scope: str = ''):
         return {'items': engine.list_goals(scope[:100])}
@@ -433,7 +644,7 @@ def routes(router, engine: ProactiveEngine):
 
     @router.post('/proactive/evaluate')
     async def evaluate(body: EvaluateRequest):
-        return engine.evaluate(scope=body.scope, force=body.force)
+        return await engine.evaluate(scope=body.scope, force=body.force)
 
     @router.post('/proactive/nudges/{nudge_id}/approve')
     async def approve_nudge(nudge_id: str):

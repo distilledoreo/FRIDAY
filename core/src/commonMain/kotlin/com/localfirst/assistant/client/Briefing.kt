@@ -14,6 +14,7 @@ data class DashboardState(
     val agentTasks: List<JsonObject> = emptyList(),
     val goals: List<JsonObject> = emptyList(),
     val nudges: List<JsonObject> = emptyList(),
+    val signals: JsonObject? = null,
 )
 
 /** Dashboard and daily brief settings, with the follow-ups and accounts they refer to. */
@@ -44,6 +45,7 @@ interface DashboardActions {
     fun approveNudge(id: String, onApproved: (JsonObject) -> Unit = {}): Job? = null
     fun snoozeNudge(id: String, hours: Int = 2): Job? = null
     fun dismissNudge(id: String): Job? = null
+    fun updateSignals(signals: JsonObject): Job? = null
 }
 
 /** FRIDAY task states the dashboard groups by. */
@@ -74,8 +76,10 @@ class BriefingController(private val gateway: WorkspaceGateway, private val scop
                 val proposals = proposals(scope)
                 val tasks = gateway.request("/workspace/agent/tasks?limit=100").rows()
                 val goals = try { (gateway.request(scoped("/workspace/agent/proactive/goals", scope)) as? JsonObject)?.get("items")?.rows().orEmpty() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-                val nudges = try { (gateway.request("/workspace/agent/proactive/nudges") as? JsonObject)?.get("items")?.rows().orEmpty() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
-                if (identity == generation) dashboardState.value = DashboardState(scope, loaded = true, snapshot = snapshot, followups = followups, proposals = proposals, agentTasks = tasks, goals = goals, nudges = nudges)
+                val nudgesObj = try { gateway.request("/workspace/agent/proactive/nudges") as? JsonObject } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                val nudges = nudgesObj?.get("items")?.rows().orEmpty()
+                val signals = nudgesObj?.get("signals") as? JsonObject
+                if (identity == generation) dashboardState.value = DashboardState(scope, loaded = true, snapshot = snapshot, followups = followups, proposals = proposals, agentTasks = tasks, goals = goals, nudges = nudges, signals = signals)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (identity == generation) dashboardState.value = DashboardState(scope, error = "Your sources could not be refreshed. Check the computer connection and selected account permissions.")
@@ -170,6 +174,10 @@ class BriefingController(private val gateway: WorkspaceGateway, private val scop
     override fun dismissNudge(id: String) = act("Dismissed.") {
         gateway.request("/workspace/agent/proactive/nudges/$id/dismiss", "POST")
         dashboardState.update { it.copy(nudges = it.nudges.filterNot { row -> row.string("id") == id }) }
+    }
+    override fun updateSignals(signals: JsonObject) = act {
+        val saved = gateway.request("/workspace/agent/proactive/signals", "PUT", signals).jsonObject
+        dashboardState.update { it.copy(signals = saved) }
     }
     fun reset() { clearDashboard(); briefState.value = BriefState() }
 }

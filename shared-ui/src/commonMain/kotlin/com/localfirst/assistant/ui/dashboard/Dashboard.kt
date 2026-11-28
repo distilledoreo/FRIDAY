@@ -225,6 +225,40 @@ fun PersonalDashboard(actions: DashboardActions, scope: String, incognito: Boole
                     Text("Goals & Watchers", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = { actions.evaluateProactive(scope) }, enabled = enabled) { Text("Check now") }
                 }
+                data.signals?.let { sig ->
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(start = 50.dp, end = 16.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val toggles = listOf(
+                            "followups" to "Follow-ups",
+                            "calendar" to "Calendar",
+                            "web_watch" to "Web watch",
+                            "tasks" to "Tasks",
+                            "email" to "Email",
+                        )
+                        toggles.forEach { (key, label) ->
+                            val on = sig.flag(key)
+                            FilterChip(
+                                selected = on,
+                                enabled = enabled,
+                                onClick = {
+                                    val updated = buildJsonObject {
+                                        put("followups", if (key == "followups") !on else sig.flag("followups"))
+                                        put("calendar", if (key == "calendar") !on else sig.flag("calendar"))
+                                        put("web_watch", if (key == "web_watch") !on else sig.flag("web_watch"))
+                                        put("tasks", if (key == "tasks") !on else sig.flag("tasks"))
+                                        put("email", if (key == "email") !on else sig.flag("email"))
+                                        put("calendar_lead_minutes", sig.number("calendar_lead_minutes").takeIf { it.isFinite() }?.toInt() ?: 60)
+                                    }
+                                    actions.updateSignals(updated)
+                                },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                }
                 if (data.goals.isEmpty()) {
                     Text("Add an ongoing goal for FRIDAY to watch and draft check-ins.", Modifier.padding(start = 50.dp, end = 16.dp, top = 2.dp, bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = muted)
                 }

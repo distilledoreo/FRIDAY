@@ -37,7 +37,7 @@ import kotlinx.serialization.json.jsonObject
 
 data class DashboardState(val scope:String="",val loading:Boolean=false,val loaded:Boolean=false,val error:String?=null,
     val snapshot:JSONObject?=null,val followups:List<JSONObject> = emptyList(),val proposals:List<JSONObject> = emptyList(),val tasks:List<BackgroundTask> = emptyList(),val agentTasks:List<JSONObject> = emptyList(),
-    val goals:List<JSONObject> = emptyList(),val nudges:List<JSONObject> = emptyList(),
+    val goals:List<JSONObject> = emptyList(),val nudges:List<JSONObject> = emptyList(),val signals:JSONObject?=null,
     /** Today's events from the phone's own calendar, used when no PC calendar is connected. Null when not read. */
     val phoneEvents:List<com.localfirst.assistant.tools.phone.CalendarEntry>?=null,
     /** The phone calendar needs permission before it can be shown. */
@@ -58,7 +58,7 @@ internal class NativeDashboardActions(private val vm: ChatViewModel) : Dashboard
         val d = native.dashboard
         if (d !== lastDashboard) {
             lastDashboard = d
-            dashboardState.value = com.localfirst.assistant.client.DashboardState(d.scope, d.loading, d.loaded, d.error, d.snapshot?.wire(), rows(d.followups), rows(d.proposals), rows(d.agentTasks), rows(d.goals), rows(d.nudges))
+            dashboardState.value = com.localfirst.assistant.client.DashboardState(d.scope, d.loading, d.loaded, d.error, d.snapshot?.wire(), rows(d.followups), rows(d.proposals), rows(d.agentTasks), rows(d.goals), rows(d.nudges), d.signals?.wire())
         }
         briefState.value = BriefState(native.briefPreferences?.let { converted.getOrPut(it) { it.wire() } as JsonObject }, rows(native.briefFollowups), rows(native.connectedAccounts),
             rows(native.weatherLocations), busy = native.workspaceBusy, error = native.workspaceError)
@@ -81,6 +81,7 @@ internal class NativeDashboardActions(private val vm: ChatViewModel) : Dashboard
     override fun approveNudge(id: String, onApproved: (JsonObject) -> Unit) = vm.approveProactiveNudge(id) { onApproved(it.wire()) }
     override fun snoozeNudge(id: String, hours: Int) = vm.snoozeProactiveNudge(id, hours)
     override fun dismissNudge(id: String) = vm.dismissProactiveNudge(id)
+    override fun updateSignals(signals: JsonObject) = vm.updateProactiveSignals(JSONObject(signals.toString()))
 }
 
 @Composable

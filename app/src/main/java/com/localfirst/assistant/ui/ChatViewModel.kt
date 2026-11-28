@@ -1419,8 +1419,10 @@ class ChatViewModel(
                     val jobs=JSONArray(client.request("/workspace/jobs"))
                     val agentTasks=jsonRows(JSONArray(client.request("/workspace/agent/tasks?limit=100")))
                     val goals=runCatching { jsonRows(JSONObject(client.request("/workspace/agent/proactive/goals?scope=$scope")).getJSONArray("items")) }.getOrDefault(emptyList())
-                    val nudges=runCatching { jsonRows(JSONObject(client.request("/workspace/agent/proactive/nudges")).getJSONArray("items")) }.getOrDefault(emptyList())
-                    DashboardState(scope=selectedScope,loaded=true,snapshot=snapshot,followups=followups,proposals=proposals,tasks=(0 until jobs.length()).map { BackgroundTask.from(jobs.getJSONObject(it)) },agentTasks=agentTasks,goals=goals,nudges=nudges)
+                    val nudgesObj=runCatching { JSONObject(client.request("/workspace/agent/proactive/nudges")) }.getOrNull()
+                    val nudges=nudgesObj?.optJSONArray("items")?.let(::jsonRows).orEmpty()
+                    val signals=nudgesObj?.optJSONObject("signals")
+                    DashboardState(scope=selectedScope,loaded=true,snapshot=snapshot,followups=followups,proposals=proposals,tasks=(0 until jobs.length()).map { BackgroundTask.from(jobs.getJSONObject(it)) },agentTasks=agentTasks,goals=goals,nudges=nudges,signals=signals)
                 }
                 // No calendar connected on the PC: show today from the phone's own calendar instead.
                 val pcCalendar=data.snapshot?.optJSONArray("sections")?.let { s -> (0 until s.length()).map { s.getJSONObject(it) } }?.firstOrNull { it.optString("kind")=="calendar" }
@@ -1516,6 +1518,12 @@ class ChatViewModel(
         client.request("/workspace/agent/proactive/nudges/$id/dismiss", "POST")
         _state.update { it.copy(dashboard = it.dashboard.copy(nudges = it.dashboard.nudges.filterNot { row -> row.optString("id") == id })) }
         "Dismissed."
+    }
+    fun updateProactiveSignals(signals: JSONObject) = workspaceAction {
+        val client = workspace ?: error("Computer unavailable")
+        val saved = JSONObject(client.request("/workspace/agent/proactive/signals", "PUT", signals))
+        _state.update { it.copy(dashboard = it.dashboard.copy(signals = saved)) }
+        ""
     }
     fun saveBriefPreferences(preferences: JSONObject) = workspaceAction {
         workspace?.request("/workspace/agent/briefing/settings", "PUT", preferences) ?: error("Computer unavailable.")
