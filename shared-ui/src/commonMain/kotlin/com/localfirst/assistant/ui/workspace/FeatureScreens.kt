@@ -454,8 +454,14 @@ fun AccountsScreen(vm: FeatureController) {
                     if (selectedPresetId == "outlook") {
                         val msProvider = state.providers.firstOrNull { it.string("provider") == "microsoft" }
                         val msConfigured = msProvider?.flag("configured") == true
+                        val msFlow = state.oauth?.takeIf { it.string("provider") == "microsoft" }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (msConfigured) {
+                            if (msFlow != null) {
+                                msFlow.string("authorization_url").takeIf { it.startsWith("https://") }?.let { url ->
+                                    Button(onClick = { if (oauthLaunch != null) oauthLaunch(url) else uri.safeOpen(url) }) { Text("Continue Microsoft sign-in ↗") }
+                                }
+                                TextButton(onClick = { vm.cancelOAuth(); code = ""; returnedState = "" }) { Text("Cancel") }
+                            } else if (msConfigured) {
                                 Button(
                                     onClick = {
                                         showOAuth = true
@@ -466,7 +472,7 @@ fun AccountsScreen(vm: FeatureController) {
                             } else {
                                 Button(onClick = { setup = "microsoft"; showOAuth = true }) { Text("Set up Microsoft sign-in") }
                             }
-                            if (msConfigured) TextButton(onClick = { setup = "microsoft" }) { Text("Edit Client ID") }
+                            if (msConfigured && msFlow == null) TextButton(onClick = { setup = "microsoft" }) { Text("Edit Client ID") }
                         }
                     } else {
                     preset.appPasswordUrl?.let { url ->
@@ -632,7 +638,7 @@ fun AccountsScreen(vm: FeatureController) {
                     if (provider == "google") OutlinedTextField(secret, { secret = it.take(500) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Client secret") }, visualTransformation = PasswordVisualTransformation())
                 }
             },
-            confirmButton = { TextButton({ vm.change("/workspace/agent/accounts/config/$provider", body = buildJsonObject { put("client_id", clientId.trim()); if (provider == "google") put("client_secret", secret.trim()) }); secret = ""; setup = null }, enabled = clientId.isNotBlank()) { Text("Save") } },
+            confirmButton = { TextButton({ vm.cancelOAuth(); code = ""; returnedState = ""; vm.change("/workspace/agent/accounts/config/$provider", body = buildJsonObject { put("client_id", clientId.trim()); if (provider == "google") put("client_secret", secret.trim()) }); secret = ""; setup = null }, enabled = clientId.isNotBlank()) { Text("Save") } },
             dismissButton = { TextButton({ secret = ""; setup = null }) { Text("Cancel") } },
         )
     }
