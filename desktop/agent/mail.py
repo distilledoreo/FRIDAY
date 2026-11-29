@@ -146,6 +146,10 @@ class Mail:
             yield client
         except ValueError:
             raise MailError('Mail server must resolve only to public addresses') from None
+        except imaplib.IMAP4.error:
+            if config.get('imap_host', '').endswith(('office365.com', 'outlook.com', 'hotmail.com', 'live.com')):
+                raise MailError('Microsoft disabled IMAP app passwords for Outlook/Hotmail. Use Microsoft OAuth sign-in instead.') from None
+            raise MailError('Mail login failed; verify your email address and app password.') from None
         except MailError: raise
         except Exception:
             raise MailError('Mail connection failed; check server, credentials, TLS and provider access') from None

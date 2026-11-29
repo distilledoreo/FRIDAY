@@ -358,7 +358,7 @@ private val MAIL_PRESETS = listOf(
     MailPreset("icloud", "iCloud", setOf("icloud.com", "me.com", "mac.com"), "imap.mail.me.com", "smtp.mail.me.com", "587",
         "https://account.apple.com/account/manage", "Sign in to Apple Account → App-Specific Passwords → Generate one for FRIDAY."),
     MailPreset("outlook", "Outlook", setOf("outlook.com", "hotmail.com", "live.com", "msn.com"), "outlook.office365.com", "smtp-mail.outlook.com", "587",
-        "https://account.live.com/proofs/manage/additional", "Use an App Password from Microsoft Security settings, or Microsoft OAuth below."),
+        null, "Microsoft disabled IMAP app passwords for Outlook.com / Hotmail. Use Microsoft OAuth below for Mail + Calendar."),
     MailPreset("yahoo", "Yahoo", setOf("yahoo.com", "ymail.com", "rocketmail.com"), "imap.mail.yahoo.com", "smtp.mail.yahoo.com", "587",
         "https://login.yahoo.com/account/security/app-passwords", "Generate an App Password in Yahoo Account Security."),
     MailPreset("fastmail", "Fastmail", setOf("fastmail.com", "fastmail.fm"), "imap.fastmail.com", "smtp.fastmail.com", "587",
@@ -451,6 +451,24 @@ fun AccountsScreen(vm: FeatureController) {
                         }
                     }
                     Text(preset.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (selectedPresetId == "outlook") {
+                        val msProvider = state.providers.firstOrNull { it.string("provider") == "microsoft" }
+                        val msConfigured = msProvider?.flag("configured") == true
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (msConfigured) {
+                                Button(
+                                    onClick = {
+                                        showOAuth = true
+                                        vm.beginOAuth("microsoft", listOfNotNull("mail_read".takeIf { mail }, "calendar_read".takeIf { calendar }, "mail_send".takeIf { send }, "calendar_write".takeIf { write }))
+                                    },
+                                    enabled = !state.busy && state.oauth == null,
+                                ) { Text("Sign in with Microsoft") }
+                            } else {
+                                Button(onClick = { setup = "microsoft"; showOAuth = true }) { Text("Set up Microsoft sign-in") }
+                            }
+                            if (msConfigured) TextButton(onClick = { setup = "microsoft" }) { Text("Edit Client ID") }
+                        }
+                    } else {
                     preset.appPasswordUrl?.let { url ->
                         OutlinedButton(onClick = { uri.safeOpen(url) }) { Text("Get ${preset.label} App Password ↗") }
                     }
@@ -528,6 +546,7 @@ fun AccountsScreen(vm: FeatureController) {
                             OutlinedTextField(smtpPassword, { smtpPassword = it.take(1024) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("SMTP password (optional)") }, visualTransformation = PasswordVisualTransformation())
                         }
                     }
+                    }
                 }
             }
         }
@@ -591,14 +610,24 @@ fun AccountsScreen(vm: FeatureController) {
         }
     }
     setup?.let { provider ->
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
         val consoleUrl = if (provider == "google") "https://console.cloud.google.com/apis/credentials" else "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+        val msRedirect = "msauth://com.localfirst.assistant/k%2B71zY1PlQ%2Ba2Hd9Wur3tSmBEcI%3D"
         AlertDialog(
             onDismissRequest = { setup = null; secret = "" },
             title = { Text("Configure ${provider.replaceFirstChar(Char::uppercase)} OAuth") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Paste your desktop OAuth Client ID from ${if (provider == "google") "Google Cloud Console" else "Microsoft Entra / Azure"}.", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { uri.safeOpen(consoleUrl) }) { Text("Open developer console ↗") }
+                    if (provider == "microsoft") {
+                        Text("1. Open Azure App Registrations → New registration.\n2. Choose \"Personal Microsoft accounts\" (or Accounts in any org + personal).\n3. Under Redirect URI, pick Public client/native (mobile & desktop) and paste the Android redirect URI below.\n4. Copy the Application (client) ID and paste it here (no secret needed).", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(onClick = { uri.safeOpen(consoleUrl) }) { Text("Open Azure ↗") }
+                            TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(msRedirect)) }) { Text("Copy redirect URI") }
+                        }
+                    } else {
+                        Text("Paste your desktop OAuth Client ID and secret from Google Cloud Console.", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { uri.safeOpen(consoleUrl) }) { Text("Open Google Console ↗") }
+                    }
                     OutlinedTextField(clientId, { clientId = it.take(300) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Client ID") })
                     if (provider == "google") OutlinedTextField(secret, { secret = it.take(500) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Client secret") }, visualTransformation = PasswordVisualTransformation())
                 }
