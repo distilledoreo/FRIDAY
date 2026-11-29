@@ -638,7 +638,7 @@ fun AccountsScreen(vm: FeatureController) {
                     if (provider == "google") OutlinedTextField(secret, { secret = it.take(500) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Client secret") }, visualTransformation = PasswordVisualTransformation())
                 }
             },
-            confirmButton = { TextButton({ vm.cancelOAuth(); code = ""; returnedState = ""; vm.change("/workspace/agent/accounts/config/$provider", body = buildJsonObject { put("client_id", clientId.trim()); if (provider == "google") put("client_secret", secret.trim()) }); secret = ""; setup = null }, enabled = clientId.isNotBlank()) { Text("Save") } },
+            confirmButton = { TextButton({ code = ""; returnedState = ""; vm.configureOAuth(provider, clientId.trim(), if (provider == "google") secret.trim() else null); secret = ""; setup = null }, enabled = clientId.isNotBlank()) { Text("Save") } },
             dismissButton = { TextButton({ secret = ""; setup = null }) { Text("Cancel") } },
         )
     }

@@ -198,4 +198,13 @@ class FeatureController(val gateway: WorkspaceGateway, private val scope: Corout
         state.value.oauth?.let { gateway.request("/workspace/agent/accounts/oauth/${it.string("flow_id")}/cancel", "POST") }
         if (identity == epoch) mutable.update { it.copy(oauth = null) }
     }
+    fun configureOAuth(provider: String, clientId: String, clientSecret: String? = null): Job? = run { identity ->
+        state.value.oauth?.let { runCatching { gateway.request("/workspace/agent/accounts/oauth/${it.string("flow_id")}/cancel", "POST") } }
+        if (identity == epoch) mutable.update { it.copy(oauth = null) }
+        gateway.request("/workspace/agent/accounts/config/$provider", "POST", buildJsonObject {
+            put("client_id", clientId)
+            if (clientSecret != null) put("client_secret", clientSecret)
+        })
+        load(identity)
+    }
 }
