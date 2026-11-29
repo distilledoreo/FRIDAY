@@ -341,57 +341,272 @@ fun ActivityScreen(vm: FeatureController, initialTask: String? = null, initialSe
     }
 }
 
+private data class MailPreset(
+    val id: String,
+    val label: String,
+    val domains: Set<String>,
+    val imapHost: String,
+    val smtpHost: String,
+    val smtpPort: String = "587",
+    val appPasswordUrl: String? = null,
+    val hint: String,
+)
+
+private val MAIL_PRESETS = listOf(
+    MailPreset("gmail", "Gmail", setOf("gmail.com", "googlemail.com"), "imap.gmail.com", "smtp.gmail.com", "587",
+        "https://myaccount.google.com/apppasswords", "Requires 2-Step Verification and a 16-character Google App Password."),
+    MailPreset("icloud", "iCloud", setOf("icloud.com", "me.com", "mac.com"), "imap.mail.me.com", "smtp.mail.me.com", "587",
+        "https://account.apple.com/account/manage", "Sign in to Apple Account → App-Specific Passwords → Generate one for FRIDAY."),
+    MailPreset("outlook", "Outlook", setOf("outlook.com", "hotmail.com", "live.com", "msn.com"), "outlook.office365.com", "smtp-mail.outlook.com", "587",
+        "https://account.live.com/proofs/manage/additional", "Use an App Password from Microsoft Security settings, or Microsoft OAuth below."),
+    MailPreset("yahoo", "Yahoo", setOf("yahoo.com", "ymail.com", "rocketmail.com"), "imap.mail.yahoo.com", "smtp.mail.yahoo.com", "587",
+        "https://login.yahoo.com/account/security/app-passwords", "Generate an App Password in Yahoo Account Security."),
+    MailPreset("fastmail", "Fastmail", setOf("fastmail.com", "fastmail.fm"), "imap.fastmail.com", "smtp.fastmail.com", "587",
+        "https://app.fastmail.com/settings/security/tokens", "Create an App Password with IMAP/SMTP access in Fastmail Settings."),
+    MailPreset("custom", "Custom", emptySet(), "", "", "587", null, "Enter your email provider's IMAP (TLS) and optional SMTP server."),
+)
+
+private fun detectMailPreset(email: String): MailPreset? {
+    val domain = email.substringAfter('@', "").trim().lowercase()
+    if (domain.isBlank()) return null
+    return MAIL_PRESETS.firstOrNull { domain in it.domains }
+}
+
 @Composable
 fun AccountsScreen(vm: FeatureController) {
     val uri = LocalUriHandler.current
     val oauthLaunch = LocalOAuthLauncher.current
     var setup by remember { mutableStateOf<String?>(null) }; var clientId by remember { mutableStateOf("") }; var secret by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf<JsonObject?>(null) }
-    var email by remember { mutableStateOf("") }; var username by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var host by remember { mutableStateOf("") }
-    var smtpHost by remember { mutableStateOf("") }; var smtpPort by remember { mutableStateOf("587") }; var smtpUser by remember { mutableStateOf("") }; var smtpPassword by remember { mutableStateOf("") }
+    var selectedPresetId by remember { mutableStateOf("gmail") }
+    var email by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var usernameEdited by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var host by remember { mutableStateOf("imap.gmail.com") }
+    var allowSend by remember { mutableStateOf(false) }
+    var smtpHost by remember { mutableStateOf("smtp.gmail.com") }
+    var smtpPort by remember { mutableStateOf("587") }
+    var smtpUser by remember { mutableStateOf("") }
+    var smtpPassword by remember { mutableStateOf("") }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var showOAuth by remember { mutableStateOf(false) }
     var mail by remember { mutableStateOf(true) }; var calendar by remember { mutableStateOf(true) }; var send by remember { mutableStateOf(false) }; var write by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf("") }; var returnedState by remember { mutableStateOf("") }
+
+    val preset = MAIL_PRESETS.firstOrNull { it.id == selectedPresetId } ?: MAIL_PRESETS.last()
+    fun applyPreset(p: MailPreset) {
+        selectedPresetId = p.id
+        if (p.id != "custom") {
+            host = p.imapHost
+            smtpHost = p.smtpHost
+            smtpPort = p.smtpPort
+        } else {
+            showAdvanced = true
+        }
+    }
+
     ServiceScreen("Accounts", vm) { state ->
-        item { Text("Connect email and calendar accounts to FRIDAY. Credentials stay in the computer’s vault. Sending and calendar changes require separate, exact approvals.")
-            listOf("Read mail" to (mail to { v: Boolean -> mail = v }), "Read calendar" to (calendar to { v: Boolean -> calendar = v }), "Send mail" to (send to { v: Boolean -> send = v }), "Write calendar" to (write to { v: Boolean -> write = v })).forEach { (label, choice) -> Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(choice.first, choice.second); Text(label) } }
+        item {
+            Text(
+                "Connect your email in seconds. Credentials stay encrypted in your computer's local vault; sending mail or changing calendar events always requires your explicit approval.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        itemsIndexed(state.providers, key = { index, provider -> "provider-${provider.string("provider")}-$index" }) { _, provider -> Column {
-            Text(provider.string("provider").replaceFirstChar(Char::uppercase), style = MaterialTheme.typography.titleMedium)
-            Row { TextButton({ setup = provider.string("provider") }) { Text("Configure OAuth application") }
-                Button({ vm.beginOAuth(provider.string("provider"), listOfNotNull("mail_read".takeIf { mail }, "calendar_read".takeIf { calendar }, "mail_send".takeIf { send }, "calendar_write".takeIf { write })) }, enabled = !state.busy && provider.flag("configured") && (mail || calendar || send || write) && state.oauth == null) { Text("Sign in") }
+        // Connected accounts first so you can immediately see & test what's already linked.
+        if (state.accounts.isNotEmpty()) {
+            item { Text("Connected accounts", style = MaterialTheme.typography.titleMedium) }
+            itemsIndexed(state.accounts, key = { index, account -> "account-${account.string("id")}-$index" }) { _, account ->
+                FridayCard(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(account.string("label"), style = MaterialTheme.typography.titleSmall)
+                            Text(account.string("provider").uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton({ vm.readAccount("/workspace/agent/accounts/${account.string("id")}/mail") }) { Text("Inbox") }
+                        if (account.string("provider") != "imap") TextButton({
+                            val now = com.localfirst.assistant.platform.PlatformSystem.currentTimeMillis().toDouble()
+                            fun encoded(value: Double) = com.localfirst.assistant.platform.PlatformNet.encodeUrl(com.localfirst.assistant.platform.PlatformTime.isoString(value))
+                            vm.readAccount("/workspace/agent/accounts/${account.string("id")}/calendar?start=${encoded(now)}&end=${encoded(now + 7 * 86400000.0)}")
+                        }) { Text("Calendar") }
+                        TextButton({ removing = account }) { Text("Remove") }
+                    }
+                }
             }
-        } }
-        state.oauth?.let { flow -> item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            flow.string("authorization_url").takeIf { it.startsWith("https://") }?.let { url -> Button({ if (oauthLaunch != null) oauthLaunch(url) else uri.safeOpen(url) }) { Text("Open provider sign-in") } }
-                ?: Text("Complete sign-in in the Android authorization dialog.")
-            OutlinedTextField(code, { code = it.take(8192) }, Modifier.fillMaxWidth(), label = { Text("Authorization code") }, visualTransformation = PasswordVisualTransformation())
-            OutlinedTextField(returnedState, { returnedState = it.take(128) }, Modifier.fillMaxWidth(), label = { Text("State from provider redirect") })
-            Row { Button({ vm.finishOAuth(code, returnedState)?.invokeOnCompletion { code = ""; returnedState = "" } }, enabled = code.isNotBlank() && returnedState.isNotBlank() && !state.busy) { Text("Complete sign-in") }; TextButton({ vm.cancelOAuth(); code = ""; returnedState = "" }) { Text("Cancel") } }
-        } } }
-        item { Text("Other email provider", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(email, { email = it.take(320) }, Modifier.fillMaxWidth(), label = { Text("Email") })
-            OutlinedTextField(username, { username = it.take(320) }, Modifier.fillMaxWidth(), label = { Text("IMAP username") })
-            OutlinedTextField(host, { host = it.take(253) }, Modifier.fillMaxWidth(), label = { Text("Public IMAP server (TLS)") })
-            OutlinedTextField(password, { password = it.take(1024) }, Modifier.fillMaxWidth(), label = { Text("App password") }, visualTransformation = PasswordVisualTransformation())
-            OutlinedTextField(smtpHost, { smtpHost = it.take(253) }, Modifier.fillMaxWidth(), label = { Text("SMTP server (optional)") })
-            if (smtpHost.isNotBlank()) { OutlinedTextField(smtpPort, { smtpPort = it.take(5) }, label = { Text("SMTP port") }); OutlinedTextField(smtpUser, { smtpUser = it.take(320) }, label = { Text("SMTP username") }); OutlinedTextField(smtpPassword, { smtpPassword = it.take(1024) }, label = { Text("SMTP password") }, visualTransformation = PasswordVisualTransformation()) }
-            Button({ vm.change("/workspace/agent/accounts/imap", body = buildJsonObject { put("email", email); put("username", username); put("password", password); put("imap_host", host); if (smtpHost.isNotBlank()) { put("smtp_host", smtpHost); put("smtp_port", smtpPort.toInt()); put("smtp_username", smtpUser.ifBlank { username }); put("smtp_password", smtpPassword.ifBlank { password }) } })?.invokeOnCompletion { password = ""; smtpPassword = "" } }, enabled = !state.busy && email.isNotBlank() && username.isNotBlank() && host.isNotBlank() && password.isNotBlank() && (smtpHost.isBlank() || smtpPort.toIntOrNull() in 1..65535)) { Text("Connect mail account") }
         }
-        if (state.accounts.isEmpty()) item { Text("No connected accounts.") }
-        itemsIndexed(state.accounts, key = { index, account -> "account-${account.string("id")}-$index" }) { _, account -> FridayCard(Modifier.fillMaxWidth()) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(account.string("label")); Text(account.string("provider"), style = MaterialTheme.typography.labelMedium) }; TextButton({ vm.readAccount("/workspace/agent/accounts/${account.string("id")}/mail") }) { Text("Inbox") }
-                if (account.string("provider") != "imap") TextButton({
-                    val now = com.localfirst.assistant.platform.PlatformSystem.currentTimeMillis().toDouble()
-                    fun encoded(value: Double) = com.localfirst.assistant.platform.PlatformNet.encodeUrl(com.localfirst.assistant.platform.PlatformTime.isoString(value))
-                    vm.readAccount("/workspace/agent/accounts/${account.string("id")}/calendar?start=${encoded(now)}&end=${encoded(now + 7 * 86400000.0)}")
-                }) { Text("Calendar") }
-                TextButton({ removing = account }) { Text("Remove") } } } }
+        // Quick 2-step email sign-in with auto-detected provider presets.
+        item {
+            FridayCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Quick email sign-in", style = MaterialTheme.typography.titleMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        MAIL_PRESETS.forEach { p ->
+                            FilterChip(
+                                selected = selectedPresetId == p.id,
+                                onClick = { applyPreset(p) },
+                                label = { Text(p.label, style = MaterialTheme.typography.labelMedium) },
+                            )
+                        }
+                    }
+                    Text(preset.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    preset.appPasswordUrl?.let { url ->
+                        OutlinedButton(onClick = { uri.safeOpen(url) }) { Text("Get ${preset.label} App Password ↗") }
+                    }
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { next ->
+                            val trimmed = next.take(320)
+                            email = trimmed
+                            if (!usernameEdited) username = trimmed.trim()
+                            detectMailPreset(trimmed)?.let { detected ->
+                                if (detected.id != selectedPresetId) applyPreset(detected)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Email address") },
+                        placeholder = { Text("you@${preset.domains.firstOrNull() ?: "example.com"}") },
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it.take(1024) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("App password") },
+                        visualTransformation = if (showPassword) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(onClick = { showPassword = !showPassword }) {
+                                Text(if (showPassword) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
+                            }
+                        },
+                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Allow sending mail (SMTP)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Still asks for your confirmation before sending.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = allowSend, onCheckedChange = { allowSend = it })
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                            Text(if (showAdvanced) "Hide server settings" else "Server settings (${host.ifBlank { "custom" }})")
+                        }
+                        val effectiveUser = username.ifBlank { email }.trim()
+                        val effectiveSmtp = if (allowSend) smtpHost.trim() else ""
+                        val canConnect = !state.busy && email.trim().contains('@') && effectiveUser.isNotBlank() &&
+                            host.trim().isNotBlank() && password.isNotBlank() &&
+                            (effectiveSmtp.isBlank() || smtpPort.toIntOrNull() in 1..65535)
+                        Button(
+                            onClick = {
+                                val cleanPass = password.replace(" ", "").takeIf { selectedPresetId == "gmail" } ?: password
+                                vm.change("/workspace/agent/accounts/imap", body = buildJsonObject {
+                                    put("email", email.trim())
+                                    put("username", effectiveUser)
+                                    put("password", cleanPass)
+                                    put("imap_host", host.trim())
+                                    if (effectiveSmtp.isNotBlank()) {
+                                        put("smtp_host", effectiveSmtp)
+                                        put("smtp_port", smtpPort.toInt())
+                                        put("smtp_username", smtpUser.ifBlank { effectiveUser }.trim())
+                                        put("smtp_password", smtpPassword.ifBlank { cleanPass })
+                                    }
+                                })?.invokeOnCompletion { password = ""; smtpPassword = "" }
+                            },
+                            enabled = canConnect,
+                        ) { Text("Connect") }
+                    }
+                    if (showAdvanced) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        OutlinedTextField(host, { host = it.take(253) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("IMAP server (TLS)") })
+                        OutlinedTextField(username, { username = it.take(320); usernameEdited = it.isNotBlank() }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("IMAP username (defaults to email)") })
+                        if (allowSend) {
+                            OutlinedTextField(smtpHost, { smtpHost = it.take(253) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("SMTP server") })
+                            OutlinedTextField(smtpPort, { smtpPort = it.take(5) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("SMTP port (usually 587)") })
+                            OutlinedTextField(smtpUser, { smtpUser = it.take(320) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("SMTP username (optional)") })
+                            OutlinedTextField(smtpPassword, { smtpPassword = it.take(1024) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("SMTP password (optional)") }, visualTransformation = PasswordVisualTransformation())
+                        }
+                    }
+                }
+            }
+        }
+        // OAuth section (for Google / Microsoft Calendar + Mail).
+        if (state.providers.isNotEmpty() || state.oauth != null) {
+            item {
+                FridayCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Google & Microsoft OAuth", style = MaterialTheme.typography.titleMedium)
+                                Text("Needed for cloud Calendar sync, or OAuth-only mail.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { showOAuth = !showOAuth }) { Text(if (showOAuth || state.oauth != null) "Hide" else "Set up") }
+                        }
+                        if (showOAuth || state.oauth != null) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FilterChip(selected = mail, onClick = { mail = !mail }, label = { Text("Read mail") })
+                                FilterChip(selected = calendar, onClick = { calendar = !calendar }, label = { Text("Read calendar") })
+                                FilterChip(selected = send, onClick = { send = !send }, label = { Text("Send mail") })
+                                FilterChip(selected = write, onClick = { write = !write }, label = { Text("Write calendar") })
+                            }
+                            state.providers.forEach { provider ->
+                                val name = provider.string("provider")
+                                val configured = provider.flag("configured")
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(name.replaceFirstChar(Char::uppercase), style = MaterialTheme.typography.titleSmall)
+                                        Text(if (configured) "Ready to sign in" else "Needs OAuth Client ID", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        TextButton({ setup = name }) { Text(if (configured) "Edit app" else "Configure") }
+                                        Button(
+                                            onClick = { vm.beginOAuth(name, listOfNotNull("mail_read".takeIf { mail }, "calendar_read".takeIf { calendar }, "mail_send".takeIf { send }, "calendar_write".takeIf { write })) },
+                                            enabled = !state.busy && configured && (mail || calendar || send || write) && state.oauth == null,
+                                        ) { Text("Sign in") }
+                                    }
+                                }
+                            }
+                            state.oauth?.let { flow ->
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                flow.string("authorization_url").takeIf { it.startsWith("https://") }?.let { url ->
+                                    Button({ if (oauthLaunch != null) oauthLaunch(url) else uri.safeOpen(url) }) { Text("Open provider sign-in ↗") }
+                                } ?: Text("Complete sign-in in the Android authorization dialog.")
+                                OutlinedTextField(code, { code = it.take(8192) }, Modifier.fillMaxWidth(), label = { Text("Authorization code") }, visualTransformation = PasswordVisualTransformation())
+                                OutlinedTextField(returnedState, { returnedState = it.take(128) }, Modifier.fillMaxWidth(), label = { Text("State from provider redirect") })
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button({ vm.finishOAuth(code, returnedState)?.invokeOnCompletion { code = ""; returnedState = "" } }, enabled = code.isNotBlank() && returnedState.isNotBlank() && !state.busy) { Text("Complete sign-in") }
+                                    TextButton({ vm.cancelOAuth(); code = ""; returnedState = "" }) { Text("Cancel") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         state.accountContent?.let { content ->
             itemsIndexed(content["messages"]?.rows().orEmpty(), key = { index, message -> "mail-${message.string("id")}-$index" }) { _, message -> TextButton({ vm.readAccount("/workspace/agent/accounts/${content.string("account_id")}/mail/" + com.localfirst.assistant.platform.PlatformNet.encodeUrl(message.string("id"))) }) { Text("${message.string("subject")} · ${message.string("from")}") } }
             (content["message"] as? JsonObject)?.let { message -> item { Text(message.string("subject"), style = MaterialTheme.typography.titleLarge); SelectionContainer { Text(message.string("body")) } } }
             itemsIndexed(content["events"]?.rows().orEmpty(), key = { index, event -> "event-${event.string("id")}-$index" }) { _, event -> Text("${event.string("title")} · ${event["start"]} · ${event.string("location")}") }
         }
     }
-    setup?.let { provider -> AlertDialog(onDismissRequest = { setup = null; secret = "" }, title = { Text("Configure $provider") }, text = { Column { OutlinedTextField(clientId, { clientId = it.take(300) }, label = { Text("Client ID") }); if (provider == "google") OutlinedTextField(secret, { secret = it.take(500) }, label = { Text("Client secret") }, visualTransformation = PasswordVisualTransformation()) } }, confirmButton = { TextButton({ vm.change("/workspace/agent/accounts/config/$provider", body = buildJsonObject { put("client_id", clientId); if (provider == "google") put("client_secret", secret) }); secret = ""; setup = null }) { Text("Save") } }, dismissButton = { TextButton({ secret = ""; setup = null }) { Text("Cancel") } }) }
+    setup?.let { provider ->
+        val consoleUrl = if (provider == "google") "https://console.cloud.google.com/apis/credentials" else "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+        AlertDialog(
+            onDismissRequest = { setup = null; secret = "" },
+            title = { Text("Configure ${provider.replaceFirstChar(Char::uppercase)} OAuth") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Paste your desktop OAuth Client ID from ${if (provider == "google") "Google Cloud Console" else "Microsoft Entra / Azure"}.", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { uri.safeOpen(consoleUrl) }) { Text("Open developer console ↗") }
+                    OutlinedTextField(clientId, { clientId = it.take(300) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Client ID") })
+                    if (provider == "google") OutlinedTextField(secret, { secret = it.take(500) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Client secret") }, visualTransformation = PasswordVisualTransformation())
+                }
+            },
+            confirmButton = { TextButton({ vm.change("/workspace/agent/accounts/config/$provider", body = buildJsonObject { put("client_id", clientId.trim()); if (provider == "google") put("client_secret", secret.trim()) }); secret = ""; setup = null }, enabled = clientId.isNotBlank()) { Text("Save") } },
+            dismissButton = { TextButton({ secret = ""; setup = null }) { Text("Cancel") } },
+        )
+    }
     removing?.let { account -> AlertDialog(onDismissRequest = { removing = null }, title = { Text("Remove ${account.string("label")}?") }, text = { Text("Provider grants can also be revoked in the provider’s account settings.") }, confirmButton = { TextButton({ vm.change("/workspace/agent/accounts/${account.string("id")}", "DELETE"); removing = null }) { Text("Remove") } }, dismissButton = { TextButton({ removing = null }) { Text("Cancel") } }) }
 }
 
